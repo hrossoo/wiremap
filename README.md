@@ -366,6 +366,9 @@ the occasion you need one, it keeps everything on the machine it runs on, and it
 source — you can read why it decided something, and change it. That was the opportunity:
 an on-demand, open-source take on an idea that has mostly existed as a product.
 
+Wiremap is not affiliated with Cyberspatial, and is neither endorsed by nor derived from
+Teleseer. Teleseer is their trademark, named here only to credit where the idea came from.
+
 ## Licence
 
 [GNU Affero General Public License v3.0](LICENSE). You may use, study, change and share
