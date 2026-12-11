@@ -355,17 +355,16 @@ model as JSON, and it is safe to trim before sharing.
 
 ## Where the idea came from
 
-[Teleseer](https://cyberspatial.com/teleseer/), by Cyberspatial. It is a network
-intelligence platform that reads a network's traffic and builds, in its own words, "the
-network map, asset inventory, and event timeline for you" — and seeing a capture become a
-picture of a network, instead of a list of packets, is the idea this is built on.
+Reading a capture as a picture of a network, rather than as a list of packets, is not an
+idea this project had first. [Teleseer](https://cyberspatial.com/teleseer/) by Cyberspatial
+is one of the tools built on it: a network intelligence platform that builds, in its own
+words, "the network map, asset inventory, and event timeline for you" for IT, OT and
+defence networks.
 
-The comparison is not a flattering one, and it is not meant to be: Teleseer is a product
-with a company behind it, built for IT, OT and defence networks, and this is one person's
-desktop app for reading a capture on their own machine. What is different here is the
-scope, not the ambition — Wiremap reads files and this machine's own interfaces, keeps
-everything local, and is yours to change under the AGPL. If you want the full version of
-this idea, theirs is the one to look at.
+Wiremap is a different shape. It is a desktop app you point at a file or an interface on
+the occasion you need one, it keeps everything on the machine it runs on, and it is open
+source — you can read why it decided something, and change it. That was the opportunity:
+an on-demand, open-source take on an idea that has mostly existed as a product.
 
 ## Licence
 
