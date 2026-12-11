@@ -7,6 +7,7 @@
 //! timeline, and the rules that flag misconfigurations.
 
 pub mod api;
+pub mod auth;
 pub mod build;
 pub mod capture;
 pub mod configflags;

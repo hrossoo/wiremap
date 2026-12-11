@@ -61,11 +61,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`
+    let body: { error?: string; login_required?: boolean } | null = null
     try {
-      const body = await res.json()
+      body = await res.json()
       if (body?.error) message = body.error
     } catch {
       // Keep the status line when the body is not JSON.
+    }
+    // A signed-in session can end while the page is still open — it was signed out
+    // somewhere else, or it simply ran out. Showing "Not signed in" against every panel
+    // on the screen explains nothing and offers no way forward, so go to the page that
+    // does. Only on a deployment that asks for a password: locally there is nowhere to
+    // send anyone, and the token being wrong is a real error worth reading.
+    if (res.status === 401 && body?.login_required) {
+      window.location.assign('/login')
     }
     throw new ApiError(message, res.status)
   }

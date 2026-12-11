@@ -21,6 +21,40 @@ enum Cmd {
         /// Print the address as JSON, for a wrapper that starts the engine.
         #[arg(long)]
         json: bool,
+        /// Address to listen on. The default is 127.0.0.1: this machine only, which is
+        /// what the desktop app and local use want. Any other address makes TLS and a
+        /// name and password compulsory, because captures would then cross a network.
+        #[arg(long)]
+        bind: Option<std::net::IpAddr>,
+        /// PEM certificate chain to serve HTTPS with.
+        #[arg(long, requires = "tls_key")]
+        tls_cert: Option<PathBuf>,
+        /// PEM private key for the certificate.
+        #[arg(long, requires = "tls_cert")]
+        tls_key: Option<PathBuf>,
+        /// Ask for a name and password even on this machine's own address, which
+        /// everyone with an account on the machine shares.
+        #[arg(long)]
+        require_login: bool,
+    },
+    /// Set the name and password used when the engine is reached over a network.
+    ///
+    /// The password is read without being shown, hashed with Argon2id, and only the hash
+    /// is written. It is never printed, logged, or passed as an argument.
+    SetPassword {
+        /// The user name. Asked for if it is left out.
+        #[arg(long)]
+        username: Option<String>,
+    },
+    /// Write a self-signed certificate and key, for a deployment with no certificate of
+    /// its own. Browsers will warn about it, because nothing vouches for it.
+    GenCert {
+        /// The host name or address it will be reached at.
+        #[arg(long, default_value = "localhost")]
+        host: String,
+        /// Where to write `wiremap.crt` and `wiremap.key`.
+        #[arg(default_value = ".")]
+        dir: PathBuf,
     },
     /// Report which Wireshark tools were found and whether capture is possible.
     Doctor,
@@ -69,11 +103,13 @@ fn main() -> Result<()> {
         .init();
 
     let cmd = Cli::parse().cmd;
-    if let Cmd::Serve { port, json } = cmd {
-        return serve(port, json);
+    if let Cmd::Serve { port, json, bind, tls_cert, tls_key, require_login } = cmd {
+        return serve(port, json, bind, tls_cert, tls_key, require_login);
     }
     match cmd {
         Cmd::Serve { .. } => unreachable!("handled above"),
+        Cmd::SetPassword { username } => set_password(username)?,
+        Cmd::GenCert { host, dir } => gen_cert(&host, &dir)?,
         Cmd::Doctor => {
             let s = tools::status();
             println!("{}", serde_json::to_string_pretty(&s)?);
@@ -150,17 +186,88 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Reads a password without showing it, hashes it, and keeps only the hash.
+fn set_password(username: Option<String>) -> Result<()> {
+    let username = match username {
+        Some(u) => u,
+        None => {
+            print!("User name: ");
+            std::io::Write::flush(&mut std::io::stdout())?;
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line)?;
+            line.trim().to_string()
+        }
+    };
+    // Never an argument: `ps` shows those to everyone on the machine. At a terminal it
+    // is read without being echoed and asked for twice. Without one — a container build,
+    // a systemd unit being set up, an Ansible task — it is read from standard input,
+    // because a deployment that cannot be set up without a terminal gets set up by
+    // putting the password somewhere worse.
+    use std::io::IsTerminal;
+    let password = if std::io::stdin().is_terminal() {
+        let first = rpassword::prompt_password("Password (at least 12 characters): ")?;
+        let again = rpassword::prompt_password("Again: ")?;
+        if first != again {
+            anyhow::bail!("those did not match; nothing was changed");
+        }
+        first
+    } else {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line)?;
+        let line = line.trim_end_matches(['\n', '\r']).to_string();
+        if line.is_empty() {
+            anyhow::bail!(
+                "no password arrived on standard input.\n\n    \
+                 printf '%s' \"$PASSWORD\" | wiremap-engine set-password --username you\n"
+            );
+        }
+        line
+    };
+    let path = wiremap_engine::auth::Credentials::save(&username, &password)?;
+    println!("Saved for {username}. Only an Argon2id hash is in {}.", path.display());
+    println!("Anyone already signed in stays signed in until the engine is restarted.");
+    Ok(())
+}
+
+/// Writes a certificate nothing vouches for, for a deployment that has none of its own.
+fn gen_cert(host: &str, dir: &std::path::Path) -> Result<()> {
+    let cert = rcgen::generate_simple_self_signed(vec![host.to_string()])
+        .map_err(|e| anyhow::anyhow!("the certificate could not be made: {e}"))?;
+    std::fs::create_dir_all(dir)?;
+    let crt_path = dir.join("wiremap.crt");
+    let key_path = dir.join("wiremap.key");
+    std::fs::write(&crt_path, cert.cert.pem())?;
+    std::fs::write(&key_path, cert.signing_key.serialize_pem())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    println!("Wrote {} and {}", crt_path.display(), key_path.display());
+    println!(
+        "\n  This certificate vouches for itself, so a browser will warn about it every\n           time. It makes the connection private; it does not prove the far end is yours.\n           Use a certificate from something your browsers already trust where you can."
+    );
+    Ok(())
+}
+
 /// Starts the HTTP server and runs until interrupted.
-fn serve(port: Option<u16>, json: bool) -> Result<()> {
+fn serve(
+    port: Option<u16>,
+    json: bool,
+    bind: Option<std::net::IpAddr>,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
+    require_login: bool,
+) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
-        let (running, handle) = api::serve(port).await?;
-        let url = format!(
-            "http://{}:{}/?token={}",
-            running.addr.ip(),
-            running.addr.port(),
-            running.token
-        );
+        let tls = match (tls_cert, tls_key) {
+            (Some(cert), Some(key)) => Some(api::TlsFiles { cert, key }),
+            _ => None,
+        };
+        let (running, handle) =
+            api::serve_with(api::ServeConfig { port, bind, tls, require_login }).await?;
+        let url = running.url();
         if json {
             println!(
                 "{}",

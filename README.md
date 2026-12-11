@@ -14,7 +14,7 @@ as a single binary that serves the same interface to a browser on your own machi
 
 **Status:** everything described below works and is tested; see [Tests](#tests). It is
 built and tested on macOS (Apple Silicon) and on Linux (Debian 12, arm64), with the same
-315 engine tests passing on both. The desktop window is macOS-only so far: on Linux it
+331 engine tests passing on both. The desktop window is macOS-only so far: on Linux it
 runs as a single binary serving the same interface to a browser — see
 [Running it on Linux](#running-it-on-linux).
 
@@ -164,15 +164,54 @@ sudo usermod -aG wireshark "$USER"       # log out and back in
 Sessions are kept in `$XDG_DATA_HOME/wiremap`, or `~/.local/share/wiremap` when that is
 unset — point `WIREMAP_DATA_DIR` somewhere else to put them on another volume.
 
-**It listens on 127.0.0.1 and nothing else, on purpose.** The only thing standing between a
-visitor and your captures is a token in a URL, carried over plain HTTP, so there is no
-option to bind it to a network address. To use it on a machine across the room, forward the
-port over SSH instead:
+By default it listens on 127.0.0.1 and nothing else, and the way in is a token minted at
+start-up and printed in the address. That is right for the machine you are sitting at, and
+the simplest way to use it from elsewhere is to leave it that way and forward the port:
 
 ```sh
 ssh -L 8800:127.0.0.1:8800 you@the-box     # from your own machine
 # then, on that box: wiremap-engine serve --port 8800
 # and open the URL it prints, token and all, in your own browser
+```
+
+### Reaching it over a network
+
+To have it listen on a network address instead, it needs TLS and a password, and it will
+not start without both:
+
+```sh
+wiremap-engine set-password --username you      # typed, not shown; only a hash is kept
+wiremap-engine gen-cert --host wiremap.example  # or bring your own certificate
+wiremap-engine serve --bind 0.0.0.0 --port 8800 \
+  --tls-cert wiremap.crt --tls-key wiremap.key
+```
+
+Leave out the certificate and it refuses to start, naming the SSH tunnel above as the
+alternative. Leave out the password and it refuses too, rather than opening a port onto
+your captures. Where a password is required the start-up token stops working altogether,
+so there is no second way in for whoever can read the terminal or the service log.
+
+What that gets you: the password is hashed with Argon2id and only the hash is written, in
+a file readable by its owner alone. Signing in sets a session cookie that is `HttpOnly`,
+`Secure` and `SameSite=Strict`, and sessions are held by the engine, so signing out ends
+one immediately rather than hoping a cookie expires. Requests that change something are
+checked against the page they came from. Repeated failures from one address are made to
+wait, doubling up to fifteen minutes, counted per address so one person getting it wrong
+does not lock anyone else out.
+
+`gen-cert` writes a certificate that vouches for itself: it makes the connection private,
+but nothing proves the far end is yours, so browsers warn every time. If the machine is
+already behind a reverse proxy that has a real certificate — Caddy, nginx, Traefik — the
+better arrangement is to leave Wiremap on the loopback address and let the proxy terminate
+TLS and do the signing in. Use `--require-login` to ask for a password on the loopback
+address as well, which is worth doing on a machine other people have accounts on.
+
+A deployment usually has no terminal to type a password into. `set-password` reads it from
+standard input when there is none, so it can be set from a script without ever appearing in
+an argument, where `ps` would show it to everyone on the machine:
+
+```sh
+printf '%s' "$WIREMAP_PASSWORD" | wiremap-engine set-password --username you
 ```
 
 ### Other commands
@@ -224,6 +263,10 @@ left the network. Those files are written under the session directory and served
 download link without a reveal step. Their names and descriptions are masked, because those
 are text Wiremap chose to show; the file contents are not, because they are the evidence.
 Treat a session directory as you would the capture it came from.
+
+Wiremap's own password, when it has one, is treated the same way: typed without being
+shown or read from standard input, hashed with Argon2id, and never written down, logged or
+passed as an argument — see [Reaching it over a network](#reaching-it-over-a-network).
 
 The same goes for configuration files, which are full of credentials. Passwords, hashes,
 SNMP communities, pre-shared keys and API tokens are removed as the file is read, before
@@ -365,7 +408,7 @@ traffic here to leak and the tests need no download.
 ## Tests
 
 ```sh
-cargo test --manifest-path engine/Cargo.toml   # the engine: 315 tests
+cargo test --manifest-path engine/Cargo.toml   # the engine: 331 tests
 cd ui && npm install && npm test               # the interface: 50 tests
 ```
 

@@ -27,7 +27,15 @@ rand = "0.8"
 futures-util = "0.3"
 include_dir = { version = "0.7", optional = true }
 maxminddb = "0.33.0"
+argon2 = "0.5"
+rpassword = "7.5.5"
+rcgen = "0.14.12"
+rustls-pemfile = "2.2.0"
+axum-server = { version = "0.9.2", features = ["tls-rustls"] }
 
 [features]
 default = []
 embed-ui = ["include_dir"]
+
+[dev-dependencies]
+rcgen = "0.14.12"

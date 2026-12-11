@@ -30,6 +30,16 @@ pub struct AppState {
     pub events: broadcast::Sender<String>,
     /// Models held in memory, so repeated reads of a large session are instant.
     pub models: std::sync::Mutex<HashMap<String, Arc<Model>>>,
+    /// Set when this engine is reachable from somewhere other than the machine it runs
+    /// on, and a name and password are therefore required. `None` is the local case: a
+    /// loopback address and the start-up token, which is the default and unchanged.
+    pub login: Option<Login>,
+}
+
+/// What a deployment needs that a local run does not.
+pub struct Login {
+    pub credentials: crate::auth::Credentials,
+    pub sessions: crate::auth::Sessions,
 }
 
 type Shared = Arc<AppState>;
@@ -101,16 +111,144 @@ async fn require_token(
     let supplied = from_header.or(from_query);
     // Constant-time comparison is unnecessary for a loopback token, but a length check
     // first avoids leaking anything through an early mismatch.
-    match supplied {
-        Some(t) if t.len() == state.token.len() && t == state.token => next.run(req).await,
-        _ => (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "error": "This request needs Wiremap's session token. Open the address \
-                          Wiremap printed when it started."
-            })),
-        )
-            .into_response(),
+    let token_ok = matches!(
+        supplied, Some(ref t) if t.len() == state.token.len() && *t == state.token
+    );
+
+    // A deployment is reached by signing in; the start-up token is no use to someone who
+    // cannot read the terminal the engine was started in, and is not accepted there.
+    if let Some(login) = &state.login {
+        let signed_in = headers
+            .get("cookie")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|c| crate::auth::cookie_value(c, crate::auth::COOKIE))
+            .is_some_and(|id| login.sessions.touch(id));
+        if !signed_in {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "error": "Not signed in.",
+                    "login_required": true,
+                })),
+            )
+                .into_response();
+        }
+        // A cookie travels on every request the browser makes, including ones another
+        // site caused. Anything that changes something must therefore prove it came from
+        // Wiremap's own page rather than from a link somewhere else.
+        let authority = req.uri().authority().map(|a| a.as_str().to_string());
+        if !is_same_origin(&headers, req.method(), authority.as_deref()) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "This request did not come from Wiremap's own page."
+                })),
+            )
+                .into_response();
+        }
+        return next.run(req).await;
+    }
+
+    if token_ok {
+        return next.run(req).await;
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({
+            "error": "This request needs Wiremap's session token. Open the address \
+                      Wiremap printed when it started."
+        })),
+    )
+        .into_response()
+}
+
+/// Whether a request that changes something came from Wiremap's own page.
+///
+/// A read is let through without this: it carries nothing back to another site that the
+/// browser's own rules do not already stop. A write is checked against `Origin`, and
+/// refused when it is missing, because a cookie is sent whoever caused the request.
+///
+/// Where the page is is asked for twice, because HTTP/2 does not have a `Host` header —
+/// it carries the authority as a pseudo-header, which arrives here on the URI instead.
+/// TLS negotiates HTTP/2, so reading only the header refuses every write in exactly the
+/// deployment this check exists for.
+fn is_same_origin(
+    headers: &HeaderMap,
+    method: &axum::http::Method,
+    authority: Option<&str>,
+) -> bool {
+    use axum::http::Method;
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return true;
+    }
+    let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let host = headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .or(authority);
+    let Some(host) = host else { return false };
+    // `https://host:port` against `host:port`.
+    origin
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest == host)
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use axum::http::Method;
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                v.parse().unwrap(),
+            );
+        }
+        h
+    }
+
+    #[test]
+    fn a_write_from_wiremaps_own_page_is_allowed_over_either_http_version() {
+        // HTTP/1.1: the page is named by the Host header.
+        let h = headers(&[("origin", "https://box.example:8800"), ("host", "box.example:8800")]);
+        assert!(is_same_origin(&h, &Method::POST, None));
+
+        // HTTP/2, which TLS negotiates: there is no Host header at all, and the
+        // authority arrives on the URI. Reading the header alone refused every write a
+        // deployed Wiremap made, which is the one case this check is for.
+        let h = headers(&[("origin", "https://box.example:8800")]);
+        assert!(is_same_origin(&h, &Method::POST, Some("box.example:8800")));
+    }
+
+    #[test]
+    fn a_write_caused_by_another_site_is_not() {
+        let h = headers(&[("origin", "https://somewhere.else"), ("host", "box.example:8800")]);
+        assert!(!is_same_origin(&h, &Method::POST, None));
+        assert!(!is_same_origin(&h, &Method::POST, Some("box.example:8800")));
+
+        // A port is part of where a page is: another service on the same host is another
+        // site as far as this is concerned.
+        let h = headers(&[("origin", "https://box.example:9999"), ("host", "box.example:8800")]);
+        assert!(!is_same_origin(&h, &Method::POST, None));
+
+        // No Origin at all is refused rather than assumed friendly.
+        let h = headers(&[("host", "box.example:8800")]);
+        assert!(!is_same_origin(&h, &Method::POST, None));
+
+        // And with nothing to compare against, nothing is let through.
+        let h = headers(&[("origin", "https://box.example:8800")]);
+        assert!(!is_same_origin(&h, &Method::POST, None));
+    }
+
+    #[test]
+    fn reading_is_not_checked_this_way() {
+        let h = HeaderMap::new();
+        assert!(is_same_origin(&h, &Method::GET, None));
+        assert!(is_same_origin(&h, &Method::HEAD, None));
     }
 }
 
@@ -146,9 +284,130 @@ pub fn router(state: Shared) -> Router {
 
     Router::new()
         .route("/api/health", get(|| async { "ok" }))
+        // Signing in cannot itself require being signed in.
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/state", get(auth_state))
+        .route("/login", get(login_page))
         .nest("/api", api)
         .fallback(get(serve_ui))
         .with_state(state)
+}
+
+// ---------------------------------------------------------------- signing in
+
+#[derive(serde::Deserialize)]
+struct LoginBody {
+    username: String,
+    password: String,
+}
+
+/// Whether this engine wants a name and password, and whether this browser has given
+/// them. Asked before anything else, so the interface knows which it is looking at.
+async fn auth_state(State(s): State<Shared>, headers: HeaderMap) -> Json<serde_json::Value> {
+    let Some(login) = &s.login else {
+        return Json(serde_json::json!({ "login_required": false, "signed_in": true }));
+    };
+    let signed_in = headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|c| crate::auth::cookie_value(c, crate::auth::COOKIE))
+        .is_some_and(|id| login.sessions.touch(id));
+    Json(serde_json::json!({ "login_required": true, "signed_in": signed_in }))
+}
+
+async fn login(
+    State(s): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<LoginBody>,
+) -> Response {
+    let Some(login) = &s.login else {
+        // Nothing to sign in to: this engine is the local kind.
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({
+            "error": "This Wiremap does not use a name and password."
+        }))).into_response();
+    };
+
+    let who = client_key(&headers);
+    if let Some(wait) = login.sessions.must_wait(&who) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "error": format!(
+                    "Too many failed attempts. Try again in {} seconds.",
+                    wait.as_secs().max(1)
+                )
+            })),
+        )
+            .into_response();
+    }
+
+    if !login.credentials.verify(&body.username, &body.password) {
+        login.sessions.note_failure(&who);
+        // Which of the two was wrong is not said, because saying it tells someone
+        // guessing that a name exists.
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "That name and password were not accepted." })),
+        )
+            .into_response();
+    }
+
+    login.sessions.note_success(&who);
+    let id = login.sessions.open();
+    // Secure, because this only ever runs over TLS. HttpOnly, so a script cannot read
+    // it. SameSite=Strict, so another site cannot cause a request that carries it.
+    let cookie = format!(
+        "{}={id}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}",
+        crate::auth::COOKIE,
+        12 * 60 * 60
+    );
+    (
+        StatusCode::OK,
+        [(axum::http::header::SET_COOKIE, cookie)],
+        Json(serde_json::json!({ "signed_in": true })),
+    )
+        .into_response()
+}
+
+async fn logout(State(s): State<Shared>, headers: HeaderMap) -> Response {
+    if let Some(login) = &s.login {
+        if let Some(id) = headers
+            .get("cookie")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|c| crate::auth::cookie_value(c, crate::auth::COOKIE))
+        {
+            login.sessions.close(id);
+        }
+    }
+    let cleared = format!(
+        "{}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
+        crate::auth::COOKIE
+    );
+    (
+        StatusCode::OK,
+        [(axum::http::header::SET_COOKIE, cleared)],
+        Json(serde_json::json!({ "signed_in": false })),
+    )
+        .into_response()
+}
+
+/// Which client an attempt came from, for counting failures.
+///
+/// `X-Forwarded-For` is read because a deployment is normally behind a reverse proxy, in
+/// which case every attempt would otherwise look like it came from the proxy and one
+/// person getting it wrong would lock out everybody.
+fn client_key(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_string())
+        .unwrap_or_else(|| "direct".into())
+}
+
+async fn login_page() -> Response {
+    axum::response::Html(include_str!("login.html")).into_response()
 }
 
 async fn doctor() -> Json<serde_json::Value> {
@@ -977,6 +1236,24 @@ async fn serve_ui(State(state): State<Shared>, req: Request) -> Response {
     let path = req.uri().path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
 
+    // A browser that has not signed in is sent to the sign-in page rather than handed an
+    // interface that will fail every request it makes and not say why.
+    if let Some(login) = &state.login {
+        let signed_in = req
+            .headers()
+            .get("cookie")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|c| crate::auth::cookie_value(c, crate::auth::COOKIE))
+            .is_some_and(|id| login.sessions.touch(id));
+        if !signed_in {
+            return (
+                StatusCode::SEE_OTHER,
+                [(header::LOCATION, "/login")],
+            )
+                .into_response();
+        }
+    }
+
     // In development the interface is served by Vite, so point there instead of 404ing.
     #[cfg(not(feature = "embed-ui"))]
     {
@@ -1038,10 +1315,122 @@ fn mime_for(ext: &str) -> &'static str {
 pub struct Running {
     pub addr: SocketAddr,
     pub token: String,
+    /// Whether the address below is `https`, and whether a name and password are wanted.
+    pub tls: bool,
+    pub login_required: bool,
+}
+
+/// Written by hand, and without the token: a `#[derive(Debug)]` here would put a live
+/// credential into any log line or test failure that printed this.
+impl std::fmt::Debug for Running {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Running")
+            .field("addr", &self.addr)
+            .field("token", &"<not shown>")
+            .field("tls", &self.tls)
+            .field("login_required", &self.login_required)
+            .finish()
+    }
+}
+
+impl Running {
+    /// The address to open. The token is only part of it in the local case; a deployment
+    /// is entered by signing in, and a token in a URL would defeat that.
+    pub fn url(&self) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
+        if self.login_required {
+            format!("{scheme}://{}", self.addr)
+        } else {
+            format!("{scheme}://{}/?token={}", self.addr, self.token)
+        }
+    }
+}
+
+/// How the server should be reachable.
+#[derive(Default)]
+pub struct ServeConfig {
+    pub port: Option<u16>,
+    /// Left out, this is the loopback address, which is the default and wants no
+    /// password. Set to anything else, a name and password become compulsory and so
+    /// does TLS — see `check`.
+    pub bind: Option<std::net::IpAddr>,
+    pub tls: Option<TlsFiles>,
+    /// Ask for a name and password even on the loopback address. Off by default, where
+    /// the start-up token is enough; worth turning on where other people have accounts
+    /// on the same machine, since the loopback address is shared by everyone on it.
+    pub require_login: bool,
+}
+
+pub struct TlsFiles {
+    pub cert: std::path::PathBuf,
+    pub key: std::path::PathBuf,
+}
+
+impl ServeConfig {
+    fn addr(&self) -> std::net::IpAddr {
+        self.bind.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+    }
+
+    fn is_local_only(&self) -> bool {
+        self.addr().is_loopback()
+    }
+
+    /// Refuse the combinations that would put captures, or a password, on a network in
+    /// the clear. These are checked before anything is opened, so a mistake is a message
+    /// at start-up rather than an exposure nobody notices.
+    fn check(&self, credentials: &Option<crate::auth::Credentials>) -> Result<()> {
+        if self.is_local_only() {
+            if self.require_login && credentials.is_none() {
+                anyhow::bail!(
+                    "--require-login was asked for, but there is nobody to sign in as.\n\n\
+                     Set a name and password first:\n\n    wiremap-engine set-password\n"
+                );
+            }
+            return Ok(());
+        }
+        if self.tls.is_none() {
+            anyhow::bail!(
+                "refusing to listen on {} without TLS.\n\nCaptures, and the password \
+                 protecting them, would cross the network in the clear. Pass --tls-cert \
+                 and --tls-key, or leave --bind out and reach it over an SSH tunnel.",
+                self.addr()
+            );
+        }
+        if credentials.is_none() {
+            anyhow::bail!(
+                "refusing to listen on {} with nobody to sign in as.\n\nSet a name and \
+                 password first:\n\n    wiremap-engine set-password\n",
+                self.addr()
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Starts the server on the loopback address, choosing a free port unless one is given.
 pub async fn serve(port: Option<u16>) -> Result<(Running, tokio::task::JoinHandle<()>)> {
+    serve_with(ServeConfig { port, ..Default::default() }).await
+}
+
+/// Starts the server as the configuration asks, after checking that what it asks for is
+/// not a way of putting captures on a network unprotected.
+pub async fn serve_with(cfg: ServeConfig) -> Result<(Running, tokio::task::JoinHandle<()>)> {
+    let credentials = crate::auth::Credentials::load()?;
+    cfg.check(&credentials)?;
+
+    // Signing in is for the deployed case. Locally the start-up token is what is used,
+    // whether or not a password happens to have been set.
+    let wants_login = !cfg.is_local_only() || cfg.require_login;
+    let login = wants_login
+        .then(|| {
+            credentials.map(|credentials| Login {
+                credentials,
+                sessions: crate::auth::Sessions::default(),
+            })
+        })
+        .flatten();
+    let login_required = login.is_some();
+
     let token = random_token();
     let (tx, _) = broadcast::channel(256);
     let state: Shared = Arc::new(AppState {
@@ -1050,21 +1439,51 @@ pub async fn serve(port: Option<u16>) -> Result<(Running, tokio::task::JoinHandl
         token: token.clone(),
         events: tx,
         models: std::sync::Mutex::new(HashMap::new()),
+        login,
     });
 
-    let listener = tokio::net::TcpListener::bind((
-        std::net::Ipv4Addr::LOCALHOST,
-        port.unwrap_or(0),
-    ))
-    .await?;
-    let addr = listener.local_addr()?;
+    let bind = SocketAddr::new(cfg.addr(), cfg.port.unwrap_or(0));
     let app = router(state);
-    let handle = tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
-            tracing::error!("the server stopped: {e}");
+
+    match cfg.tls {
+        None => {
+            let listener = tokio::net::TcpListener::bind(bind).await?;
+            let addr = listener.local_addr()?;
+            let handle = tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, app).await {
+                    tracing::error!("the server stopped: {e}");
+                }
+            });
+            Ok((Running { addr, token, tls: false, login_required }, handle))
         }
-    });
-    Ok((Running { addr, token }, handle))
+        Some(files) => {
+            let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&files.cert, &files.key)
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "the certificate ({}) and key ({}) could not be read: {e}",
+                        files.cert.display(),
+                        files.key.display()
+                    )
+                })?;
+            // Bound before the task starts, so a port already in use is an error here
+            // rather than a line in a log nobody reads.
+            let listener = std::net::TcpListener::bind(bind)?;
+            listener.set_nonblocking(true)?;
+            let addr = listener.local_addr()?;
+            let handle = tokio::spawn(async move {
+                match axum_server::from_tcp_rustls(listener, tls) {
+                    Ok(server) => {
+                        if let Err(e) = server.serve(app.into_make_service()).await {
+                            tracing::error!("the server stopped: {e}");
+                        }
+                    }
+                    Err(e) => tracing::error!("the server could not start: {e}"),
+                }
+            });
+            Ok((Running { addr, token, tls: true, login_required }, handle))
+        }
+    }
 }
 
 fn random_token() -> String {

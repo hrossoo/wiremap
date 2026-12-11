@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Nothing is loaded from anywhere else, so a sign-in page cannot be made to carry
+         someone else's script. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; script-src 'unsafe-inline'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>Sign in · Wiremap</title>
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0; min-height: 100vh; display: grid; place-items: center;
+        background: #0b0f14; color: #e6edf3;
+        font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main { width: min(22rem, calc(100vw - 2rem)); }
+      h1 { font-size: 1.25rem; margin: 0 0 .25rem; }
+      p.sub { margin: 0 0 1.5rem; color: #8b98a5; font-size: .875rem; }
+      label { display: block; font-size: .8125rem; color: #8b98a5; margin-bottom: .375rem; }
+      input {
+        width: 100%; box-sizing: border-box; padding: .625rem .75rem; margin-bottom: 1rem;
+        background: #121820; color: inherit; font: inherit;
+        border: 1px solid #253040; border-radius: .5rem;
+      }
+      input:focus-visible { outline: 2px solid #4493f8; outline-offset: 1px; border-color: #4493f8; }
+      button {
+        width: 100%; padding: .625rem; cursor: pointer; font: inherit; font-weight: 600;
+        background: #1f6feb; color: #fff; border: 0; border-radius: .5rem;
+        min-height: 44px;
+      }
+      button:hover { background: #2a7cf7; }
+      button:disabled { opacity: .6; cursor: default; }
+      button:focus-visible { outline: 2px solid #4493f8; outline-offset: 2px; }
+      #problem {
+        display: none; margin: 0 0 1rem; padding: .625rem .75rem; font-size: .875rem;
+        background: #2d1618; border: 1px solid #5c2b2f; border-radius: .5rem; color: #ffb4ab;
+      }
+      #problem[data-shown] { display: block; }
+      .warn { margin-top: 1.5rem; font-size: .8125rem; color: #8b98a5; }
+      @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Wiremap</h1>
+      <p class="sub">Sign in to read this installation's captures.</p>
+      <p id="problem" role="alert" aria-live="polite"></p>
+      <form id="form">
+        <label for="username">User name</label>
+        <input id="username" name="username" autocomplete="username" required autofocus />
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required />
+        <button id="go" type="submit">Sign in</button>
+      </form>
+      <p class="warn" id="insecure" hidden>
+        This page was not loaded over HTTPS, so a password typed here would cross the
+        network in the clear. Wiremap refuses to ask for one that way.
+      </p>
+    </main>
+    <script>
+      const form = document.getElementById('form')
+      const problem = document.getElementById('problem')
+      const go = document.getElementById('go')
+
+      // The page is served over TLS by the engine itself. If it somehow is not, say so
+      // and refuse rather than collecting a password that anyone on the path can read.
+      const secure = window.isSecureContext || location.protocol === 'https:'
+      if (!secure) {
+        document.getElementById('insecure').hidden = false
+        go.disabled = true
+      }
+
+      const say = (text) => {
+        problem.textContent = text
+        problem.setAttribute('data-shown', '')
+      }
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        if (!secure) return
+        go.disabled = true
+        go.textContent = 'Signing in…'
+        problem.removeAttribute('data-shown')
+        try {
+          const r = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({
+              username: form.username.value,
+              password: form.password.value,
+            }),
+          })
+          if (r.ok) {
+            // Replace, so the back button does not return to a filled-in form.
+            location.replace('/')
+            return
+          }
+          const body = await r.json().catch(() => ({}))
+          say(body.error || 'That did not work.')
+        } catch {
+          say('The engine could not be reached.')
+        } finally {
+          // The password is not kept around in the field after a failure.
+          form.password.value = ''
+          go.disabled = false
+          go.textContent = 'Sign in'
+        }
+      })
+    </script>
+  </body>
+</html>
