@@ -154,11 +154,12 @@ pub fn packet_rows(path: &Path, filter: &str, limit: usize, skip: usize) -> Resu
             "-E", "quote=n",
             "-e", "frame.number",
             "-e", "frame.time_relative",
-            "-e", "_ws.col.def_src",
-            "-e", "_ws.col.def_dst",
-            "-e", "_ws.col.protocol",
+            // The `_ws.col.*` names differ before Wireshark 4.2; see tools::column_field.
+            "-e", crate::tools::column_field("_ws.col.def_src"),
+            "-e", crate::tools::column_field("_ws.col.def_dst"),
+            "-e", crate::tools::column_field("_ws.col.protocol"),
             "-e", "frame.len",
-            "-e", "_ws.col.info",
+            "-e", crate::tools::column_field("_ws.col.info"),
             "-e", "tcp.stream",
         ])
         .stdout(Stdio::piped())

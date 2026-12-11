@@ -8,6 +8,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+/// What to do about being refused a capture interface, which is a different thing to do
+/// on each platform: macOS gates the BPF devices behind a group, Linux gates the packet
+/// socket behind a capability on `dumpcap` itself.
+pub fn capture_permission_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "On macOS your user must be in the access_bpf group; log out and back in after \
+         being added. Wireshark's installer offers to set this up."
+    } else if cfg!(target_os = "linux") {
+        "On Linux dumpcap needs the capabilities to open a capture: install Wireshark's \
+         own package and answer yes to letting non-root users capture, or grant them by \
+         hand with `sudo setcap cap_net_raw,cap_net_admin+eip $(which dumpcap)` and put \
+         your user in the `wireshark` group. Log out and back in afterwards."
+    } else {
+        "Capturing needs privileges this process does not have."
+    }
+}
+
 const SEARCH_DIRS: &[&str] = &[
     "/Applications/Wireshark.app/Contents/MacOS",
     "/opt/homebrew/bin",
@@ -129,6 +146,55 @@ pub fn cmd(bin: &Path) -> Command {
     c
 }
 
+/// The name this tshark knows a `_ws.col.*` column field by.
+///
+/// Wireshark renamed these in 4.2: `_ws.col.Protocol` became `_ws.col.protocol`, and the
+/// old spellings were later removed. Asking a 4.0 for the new name is not an error — it
+/// returns an empty column for every packet, so every application protocol silently
+/// disappears and a capture full of HTTP reads as plain TCP. Debian 12 ships 4.0, so this
+/// is the difference between working and quietly useless on a stable Linux.
+pub fn column_field(modern: &str) -> &str {
+    if tshark_renames_columns() {
+        return modern;
+    }
+    match modern {
+        "_ws.col.protocol" => "_ws.col.Protocol",
+        "_ws.col.info" => "_ws.col.Info",
+        "_ws.col.def_src" => "_ws.col.Source",
+        "_ws.col.def_dst" => "_ws.col.Destination",
+        other => other,
+    }
+}
+
+/// Whether this tshark is 4.2 or newer, and so uses the current field names.
+///
+/// Two kinds of difference hang off this. A `_ws.col.*` name that the version does not
+/// use is still accepted and simply yields nothing, so the wrong one fails silently. A
+/// field that a version does not have at all — `http.response_for.uri`, dropped after
+/// 4.0 — is rejected outright and takes the whole tshark run down with it.
+pub fn tshark_renames_columns() -> bool {
+    static CELL: OnceLock<bool> = OnceLock::new();
+    *CELL.get_or_init(|| {
+        tshark_version()
+            .ok()
+            .and_then(|v| version_at_least_4_2(&v))
+            // An unreadable version string is treated as current: a new tshark is the
+            // likelier case, and the old names are gone from it altogether.
+            .unwrap_or(true)
+    })
+}
+
+/// `TShark (Wireshark) 4.0.17 (Git v4.0.17 …)` -> false, `… 4.6.8 …` -> true.
+fn version_at_least_4_2(v: &str) -> Option<bool> {
+    let digits = v.split_whitespace().find(|w| {
+        w.split('.').count() >= 2 && w.chars().next().is_some_and(|c| c.is_ascii_digit())
+    })?;
+    let mut parts = digits.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next()?.parse().ok()?;
+    Some((major, minor) >= (4, 2))
+}
+
 /// Version string of tshark, for the UI's about/diagnostics panel.
 pub fn tshark_version() -> Result<String> {
     let out = cmd(tshark()?).arg("-v").output()?;
@@ -157,11 +223,10 @@ pub fn status() -> ToolStatus {
             Ok(ifaces) if !ifaces.is_empty() => (true, None),
             Ok(_) => (
                 false,
-                Some(
-                    "No capture interfaces are available to this process. On macOS your user \
-                     must be in the access_bpf group; log out and back in after being added."
-                        .into(),
-                ),
+                Some(format!(
+                    "No capture interfaces are available to this process. {}",
+                    capture_permission_hint()
+                )),
             ),
             Err(e) => (false, Some(e.to_string())),
         },
@@ -301,6 +366,22 @@ fn parse_interfaces_tsv(text: &str) -> Vec<Interface> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn column_fields_follow_the_tshark_that_is_installed() {
+        // The rename landed in 4.2. Either side of it, asking for the wrong spelling is
+        // not an error: tshark returns an empty column and the protocol vanishes.
+        assert_eq!(version_at_least_4_2("TShark (Wireshark) 4.0.17 (Git v4.0.17)"), Some(false));
+        assert_eq!(version_at_least_4_2("TShark (Wireshark) 4.1.0 (Git v4.1.0)"), Some(false));
+        assert_eq!(version_at_least_4_2("TShark (Wireshark) 4.2.0 (Git v4.2.0)"), Some(true));
+        assert_eq!(version_at_least_4_2("TShark (Wireshark) 4.6.8 (v4.6.8-0-ge677bf)"), Some(true));
+        assert_eq!(version_at_least_4_2("TShark (Wireshark) 5.0.0"), Some(true));
+        assert_eq!(version_at_least_4_2("TShark (Wireshark) 3.6.2 (Git v3.6.2)"), Some(false));
+        // 3.x is older than 4.2 even though 6 > 2: compared as numbers, not as text.
+        assert_eq!(version_at_least_4_2("TShark (Wireshark) 3.6.0"), Some(false));
+        // Nothing version-shaped to read.
+        assert_eq!(version_at_least_4_2("TShark (Wireshark)"), None);
+    }
+
     use super::*;
 
     #[test]

@@ -48,7 +48,24 @@ fn every_file_in_the_capture_is_found_with_the_direction_it_travelled() {
         .expect("the files should be read");
 
     assert!(!report.extraction_skipped, "a small capture is extracted at once");
-    assert_eq!(report.unmatched, 0, "every extracted file matched a transfer");
+    // Name them: an unmatched file means tshark carved bytes that no transfer record
+    // could be tied to, and the count alone does not say which, or what it was offered.
+    assert_eq!(
+        report.unmatched,
+        0,
+        "every extracted file matched a transfer; unmatched: {:?}, all transfers: {:?}",
+        report
+            .transfers
+            .iter()
+            .filter(|t| t.direction == Direction::Unknown)
+            .map(|t| (&t.protocol, &t.name))
+            .collect::<Vec<_>>(),
+        report
+            .transfers
+            .iter()
+            .map(|t| (&t.protocol, &t.name, t.frame))
+            .collect::<Vec<_>>(),
+    );
 
     // A download arrives.
     let png = find(&report.transfers, "logo.png");

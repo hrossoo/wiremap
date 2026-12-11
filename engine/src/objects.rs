@@ -198,6 +198,25 @@ const FIELDS: &[&str] = &[
     "smb2.read_length",
 ];
 
+/// What a response says it was a response to, on the versions that have it.
+///
+/// Wireshark puts the request's URI on the response frame, under a name that changed:
+/// before 4.2 it is `http.response_for.uri`, and `http.request.uri` is empty there; from
+/// 4.2 the reverse, and this name is gone. It cannot simply be asked for alongside the
+/// other, because a field the version does not have is rejected and fails the whole run.
+/// Without it a downloaded file has no name on Debian's tshark, and the bytes carved out
+/// of the capture match no transfer.
+const LEGACY_RESPONSE_URI: &str = "http.response_for.uri";
+
+/// The field list for this tshark. One column longer on versions before 4.2.
+fn fields() -> Vec<&'static str> {
+    let mut f = FIELDS.to_vec();
+    if !crate::tools::tshark_renames_columns() {
+        f.push(LEGACY_RESPONSE_URI);
+    }
+    f
+}
+
 /// The display filter selecting only the packets that can describe a transfer.
 const FILTER: &str = "http.request.method || http.response.code || ftp.request.command \
                       || ftp-data || tftp.opcode || tftp.reassembled.length \
@@ -231,6 +250,9 @@ const C_UDP_STREAM: usize = 7;
 const C_HTTP_METHOD: usize = 8;
 const C_HTTP_FULL_URI: usize = 9;
 const C_HTTP_URI: usize = 10;
+/// Where `LEGACY_RESPONSE_URI` lands when it is asked for. On a tshark that does not
+/// have it the row is one column shorter, so reading it gives nothing, which is right.
+const C_HTTP_RESPONSE_FOR_URI: usize = FIELDS.len();
 const C_HTTP_HOST: usize = 11;
 const C_HTTP_CODE: usize = 12;
 const C_HTTP_TYPE: usize = 13;
@@ -269,7 +291,7 @@ pub fn transfers(path: &Path, source_id: &str, hosts: &HostIndex) -> Result<(Vec
             "-E",
             "quote=n",
         ]);
-    for f in FIELDS {
+    for f in fields() {
         cmd.arg("-e").arg(f);
     }
     let mut child = cmd
@@ -361,7 +383,10 @@ pub fn transfers(path: &Path, source_id: &str, hosts: &HostIndex) -> Result<(Vec
             // A response is only a transfer when it carried something. A redirect or a
             // "not modified" is an answer, not a file.
             if len > 0 {
-                let uri = row.get(C_HTTP_FULL_URI).or_else(|| row.get(C_HTTP_URI));
+                let uri = row
+                    .get(C_HTTP_FULL_URI)
+                    .or_else(|| row.get(C_HTTP_URI))
+                    .or_else(|| row.get(C_HTTP_RESPONSE_FOR_URI));
                 let name = uri.map(name_from_uri).unwrap_or_else(|| "(no name)".into());
                 out.push(base(
                     "HTTP",

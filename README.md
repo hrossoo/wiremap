@@ -12,9 +12,11 @@ A desktop app for macOS, built on [Wireshark](https://www.wireshark.org/)'s `tsh
 dissection, a Rust engine for the model, and a canvas interface for the map. It also runs
 as a single binary that serves the same interface to a browser on your own machine.
 
-**Status:** everything described below works and is tested; see
-[Tests](#tests). It has been built and run on macOS (Apple Silicon) only. The engine has
-no macOS-specific code and should build on Linux, but that is untried — reports welcome.
+**Status:** everything described below works and is tested; see [Tests](#tests). It is
+built and tested on macOS (Apple Silicon) and on Linux (Debian 12, arm64), with the same
+315 engine tests passing on both. The desktop window is macOS-only so far: on Linux it
+runs as a single binary serving the same interface to a browser — see
+[Running it on Linux](#running-it-on-linux).
 
 ## What it does
 
@@ -85,8 +87,30 @@ no macOS-specific code and should build on Linux, but that is untried — report
 [Wireshark](https://www.wireshark.org/download.html) — Wiremap dissects packets with its
 `tshark`, which is why it understands as many protocols as Wireshark does.
 
-For live capture on macOS your user must be in the `access_bpf` group (Wireshark's installer
-offers to do this). Capture files work without it.
+For live capture, `dumpcap` needs permission to open an interface: on macOS your user must
+be in the `access_bpf` group, which Wireshark's installer offers to set up, and on Linux see
+[below](#running-it-on-linux). Reading capture files needs neither. `wiremap-engine doctor`
+reports what it found and whether capture will work.
+
+Wireshark 4.0 and newer are supported. Several tshark field names changed in 4.2, which
+Wiremap works around; Debian 12 ships 4.0, so this is not a hypothetical.
+
+### Why Wireshark is not bundled
+
+It would be legal to ship it — Wireshark is GPL-2.0-or-later, Wiremap runs `tshark` as a
+separate process rather than linking it, and the source would have to travel with any
+binary that carried it. The reason not to is maintenance, and it is not a small one.
+
+Wiremap's whole job is feeding capture files it did not write into Wireshark's dissectors,
+and those dissectors are where Wireshark's security advisories land. Installed separately,
+your `tshark` is patched by Wireshark on Wireshark's schedule. Bundled, it is frozen at
+whatever version this project last shipped, and keeping thousands of dissectors current
+against hostile input becomes this project's job rather than theirs. That is the wrong
+place for it.
+
+The rest is practical: `tshark` is under a megabyte but the libraries it needs are a few
+hundred, every bundled binary needs signing and notarising on macOS, and `dumpcap` needs
+capture privileges that Wireshark's own installer is the thing that grants.
 
 ## Running it
 
@@ -115,6 +139,41 @@ cargo build --release -p wiremap-engine --features embed-ui
 
 To work on the interface, run the two halves separately instead — see
 [Building it yourself](#building-it-yourself).
+
+### Running it on Linux
+
+There is no desktop window on Linux yet — the Tauri shell needs webkit2gtk and has not been
+built or tried there. Everything else works and is tested: reading captures and device
+configurations, the map, the packet inspector, carving files out, exports and live capture.
+It runs as one binary that serves the interface to your browser.
+
+```sh
+sudo apt install tshark                              # Debian/Ubuntu
+cd ui && npm install && npm run build && cd ..
+cargo build --release -p wiremap-engine --features embed-ui
+./target/release/wiremap-engine serve
+```
+
+For live capture, let non-root users capture and add yourself to the group it creates:
+
+```sh
+sudo dpkg-reconfigure wireshark-common   # answer yes
+sudo usermod -aG wireshark "$USER"       # log out and back in
+```
+
+Sessions are kept in `$XDG_DATA_HOME/wiremap`, or `~/.local/share/wiremap` when that is
+unset — point `WIREMAP_DATA_DIR` somewhere else to put them on another volume.
+
+**It listens on 127.0.0.1 and nothing else, on purpose.** The only thing standing between a
+visitor and your captures is a token in a URL, carried over plain HTTP, so there is no
+option to bind it to a network address. To use it on a machine across the room, forward the
+port over SSH instead:
+
+```sh
+ssh -L 8800:127.0.0.1:8800 you@the-box     # from your own machine
+# then, on that box: wiremap-engine serve --port 8800
+# and open the URL it prints, token and all, in your own browser
+```
 
 ### Other commands
 
@@ -306,7 +365,7 @@ traffic here to leak and the tests need no download.
 ## Tests
 
 ```sh
-cargo test --manifest-path engine/Cargo.toml   # the engine: 314 tests
+cargo test --manifest-path engine/Cargo.toml   # the engine: 315 tests
 cd ui && npm install && npm test               # the interface: 50 tests
 ```
 

@@ -169,7 +169,8 @@ fn base_args() -> Vec<String> {
     ];
     for f in FIELDS {
         args.push("-e".into());
-        args.push((*f).into());
+        // Translated because the `_ws.col.*` names differ before Wireshark 4.2.
+        args.push(crate::tools::column_field(f).into());
     }
     args
 }

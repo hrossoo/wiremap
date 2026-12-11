@@ -14,6 +14,18 @@ pub fn data_dir() -> Result<PathBuf> {
             return Ok(p);
         }
     }
+    // On Linux the place for this is whatever XDG says, which is how a deployment puts
+    // sessions on a mounted volume rather than in a home directory. macOS has its own
+    // convention and no XDG_DATA_HOME to read.
+    if !cfg!(target_os = "macos") {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.is_empty() {
+                let p = PathBuf::from(xdg).join("wiremap");
+                std::fs::create_dir_all(&p)?;
+                return Ok(p);
+            }
+        }
+    }
     let home = std::env::var("HOME")
         .ok()
         .filter(|h| !h.is_empty())

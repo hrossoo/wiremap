@@ -94,10 +94,9 @@ impl Capture {
             }
             let err = err.trim().to_string();
             let hint = if err.contains("Permission") || err.contains("permission") {
-                " On macOS your user must be in the access_bpf group; after being added, \
-                 log out and back in."
+                format!(" {}", crate::tools::capture_permission_hint())
             } else {
-                ""
+                String::new()
             };
             bail!(
                 "dumpcap could not capture on {interface} (exit {}): {}{hint}",
