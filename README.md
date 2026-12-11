@@ -1,0 +1,353 @@
+# Wiremap
+
+Drop a packet capture in, or record one, and get a map of the network it describes:
+every device found, what each one is, who it talked to, and the path its traffic took.
+
+Everything runs and stays on your own machine. No capture, address or name is sent
+anywhere — there is no account, no server and no telemetry.
+
+![The map, built from the synthetic captures in this repository](docs/screenshot-map.png)
+
+A desktop app for macOS, built on [Wireshark](https://www.wireshark.org/)'s `tshark` for
+dissection, a Rust engine for the model, and a canvas interface for the map. It also runs
+as a single binary that serves the same interface to a browser on your own machine.
+
+**Status:** everything described below works and is tested; see
+[Tests](#tests). It has been built and run on macOS (Apple Silicon) only. The engine has
+no macOS-specific code and should build on Linux, but that is untried — reports welcome.
+
+## What it does
+
+- **Drop a pcap** (`.pcap`, `.pcapng`) anywhere in the window and the map builds itself.
+- **Capture live** from an interface on this Mac and watch the map fill in as packets arrive.
+- **Assets**: every device found, with its MAC, addresses, vendor, names (and which protocol
+  supplied each name), roles, listening ports, hop distance and operating-system hint.
+- **Paths**: links are drawn through the router the traffic actually went through, and the
+  animated dots travel the way the data did, in proportion to how much went each way.
+- **Parts of the network**: the map is organised into the parts it found — a home or small
+  office network, a separated guest network, a group of appliances, a DMZ, a tunnel, the
+  routers at the edge — and out on the internet, each operator grouped under the country it
+  is in. Every part says what it was inferred from, and clicking one filters the whole
+  interface to it.
+- **Protocols**: the protocols seen are grouped the way they are asked about — "TLS / SSL",
+  "DNS", "Mail (SMTP / IMAP / POP)", "SMB (file sharing)", "Remote desktop", "VPN and
+  tunnels" and so on. Click a group and the packet list, flows and map all narrow to it.
+  Each group carries the display filter that defines it, so the interface and the engine ask
+  tshark the same question; the group named "Not identified" is the negation of all the
+  others, so nothing is quietly dropped.
+- **Packet inspector**: the packet list for whatever is selected, with Wireshark's own field
+  tree for any packet you open, the raw bytes on request, and a free display-filter box. A
+  captured credential is withheld from a packet's fields until you tick Reveal, and a packet
+  whose bytes hold that same secret withholds its hex dump too, rather than printing in one
+  pane what it hid in another. If the current capture holds nothing for the filter, the
+  inspector moves to one that does and says which, or lists the captures that match when
+  more than one does.
+- **Objects**: files carried in the clear are carved back out — HTTP, FTP, TFTP, SMB and
+  email bodies — grouped by direction with **Left the network** first, each with its size,
+  type, SHA-256, the frame it started in, and a download link. A file inside TLS or SSH is
+  invisible here, which the empty result says rather than implying there was none. These are
+  the bytes as they crossed the wire: an uploaded form or a file that itself contains a
+  password contains it here too, because that is the object that was sent. See
+  [Captured secrets](#captured-secrets).
+![Files carved back out of the capture, newest-largest first](docs/screenshot-objects.png)
+
+- **Domains**: an external address is shown with the name it was seen under (from DNS
+  answers, TLS SNI or the HTTP Host header), so a conversation reads as `wikipedia.org`
+  rather than as an address to look up yourself.
+- **Timeline**: protocol swimlanes across the capture; brush a window to filter everything,
+  or press Replay to walk the map through time. Click a lane's legend entry to open that
+  protocol group's packets.
+- **Findings**: address conflicts, a second DHCP server, cleartext credentials, default SNMP
+  community strings, cleartext admin protocols, DNS failures, refused and unanswered
+  connections — each with the frame numbers that prove it.
+- **Sessions**: each piece of work is a session holding its own sources. Create one and
+  capture into it, create another and drop a file in. Wiremap scores how much two
+  sessions overlap, which is what a "these look like the same network" suggestion needs.
+- **Device configurations**: drop in a router, switch or firewall configuration and its
+  devices, VLANs and subnets join the map — even with no capture at all. Cisco IOS /
+  IOS-XE / NX-OS, OPNsense and pfSense, MikroTik RouterOS, Junos, ArubaOS-Switch and
+  AOS-CX, and UniFi are read. Findings then cover the configuration too: Telnet left on,
+  reversible password storage, default SNMP communities, permit-any-any rules, trunks
+  carrying every VLAN, an address configured on two devices, and traffic in a subnet no
+  configuration defines.
+- **Device kinds**: each asset is classified — switch, router, server, laptop, phone,
+  printer, camera, network storage and so on — and drawn with its own icon. Every
+  classification says what it was based on, so a wrong icon is correctable rather than
+  mysterious.
+- **Exports**: the map as a picture, inventory, internet hosts, flows and findings as CSV,
+  the whole model as JSON, and the packets behind any device carved out as a smaller
+  capture file.
+
+![One packet in full, with its credential withheld until asked for](docs/screenshot-packets.png)
+
+## Requirements
+
+[Wireshark](https://www.wireshark.org/download.html) — Wiremap dissects packets with its
+`tshark`, which is why it understands as many protocols as Wireshark does.
+
+For live capture on macOS your user must be in the `access_bpf` group (Wireshark's installer
+offers to do this). Capture files work without it.
+
+## Running it
+
+As a desktop app:
+
+```sh
+cargo run -p wiremap-app          # run it
+cargo tauri build                 # build Wiremap.app and a .dmg
+```
+
+The bundled app is at `target/release/bundle/macos/Wiremap.app`. It opens `.pcap` and
+`.pcapng` files from Finder, and a capture dropped on its window is read from where it
+already is rather than copied through the browser.
+
+Or as a single binary with the interface built in, which prints a URL with a one-time
+token for you to open:
+
+```sh
+cargo build --release -p wiremap-engine --features embed-ui
+./target/release/wiremap-engine serve
+```
+
+During development, run the two halves separately:
+
+```sh
+cargo run -p wiremap-engine -- serve --port 8787    # engine
+cd ui && npm run dev                                # interface on :5173
+```
+
+Open the `?token=…` URL the engine printed, but on port 5173.
+
+### Other commands
+
+```sh
+wiremap-engine doctor                  # what was found, and whether capture will work
+wiremap-engine interfaces              # capture interfaces
+wiremap-engine ingest <file.pcap>      # read a capture and print its model
+wiremap-engine gen-fixtures fixtures   # write the synthetic test captures
+```
+
+## How it is put together
+
+```
+engine/     Rust. Dissection via tshark, identity resolution, flows, timeline, flag rules,
+            session storage, and a loopback-only HTTP/WebSocket API.
+ui/         React + TypeScript. The map is drawn on a canvas; layout is a tiered force
+            simulation so the picture reads left-to-right: this network, routers, internet.
+fixtures/   Synthetic captures, built byte by byte, with known contents.
+```
+
+Two decisions worth knowing about:
+
+**Identity is resolved once, at the end.** The pass over the packets only collects evidence —
+which MAC was seen with which address, what ARP claimed, which MAC a frame was handed to.
+Whether a MAC is a router, and therefore whether an address belongs to it or merely passes
+through it, cannot be judged from one packet. Deciding at the end means the capture is read
+exactly once, and a gateway is never credited with the addresses it forwards for.
+
+**tshark runs under Wiremap's own configuration.** Your Wireshark profile can disable
+dissectors and change name resolution; on the machine this was built on, a populated
+`disabled_protos` made tshark decode nothing at all. Wiremap writes its own profile and
+points tshark at it, so results do not depend on local settings, and no captured address is
+ever looked up over the network.
+
+## Captured secrets
+
+Wiremap finds credentials sent in the clear, and **never stores them in the model**. A
+finding keeps the protocol, the account name, the secret's length and the frame it was in —
+not the secret. "Reveal" reads that one frame back out of the capture file you already have.
+The same applies to a packet's field tree, to the summaries in the packet list, and to the
+hex dump, which is withheld for a packet whose bytes hold a secret the tree is hiding.
+
+**Carved objects are the exception, and it is not one Wiremap can remove.** An object is
+the bytes that crossed the wire. If a login form was posted over plain HTTP, the password is
+*in* that object, and carving uploads is the point of the feature — it is how you see what
+left the network. Those files are written under the session directory and served by the
+download link without a reveal step. Their names and descriptions are masked, because those
+are text Wiremap chose to show; the file contents are not, because they are the evidence.
+Treat a session directory as you would the capture it came from.
+
+The same goes for configuration files, which are full of credentials. Passwords, hashes,
+SNMP communities, pre-shared keys and API tokens are removed as the file is read, before
+anything reaches the model. What is kept is that a secret exists, how it is stored, and
+whether it is one of the published defaults. A test asserts that no fake credential in the
+fixtures survives into the model or into the file cached on disk.
+
+## Country and network owner
+
+Optional, and off until you install it:
+
+```sh
+scripts/fetch-geo-db.sh
+```
+
+That downloads the free DB-IP Lite databases so internet hosts show their country and
+network operator. Lookups are local either way — the reason for a database rather than a
+service is that no address from your captures is ever sent anywhere. DB-IP Lite is
+CC BY 4.0 and Wiremap shows the required attribution wherever the data appears.
+
+With it installed, the internet side of the map is also grouped geographically: a box per
+region, and inside it a box per network operator. Without it, external hosts group by
+address prefix and domain instead, each operator its own box with no country above it. The
+map's node budget holds either way: a tail of one-device groups is folded together rather
+than left to fill the canvas, which is what happened before this was tested without the
+database installed.
+
+## What a map can and cannot show
+
+A map is only as complete as its capture point. Recorded on a Mac's own Wi-Fi, you see that
+machine's traffic plus whatever is broadcast — not the conversations between other devices.
+To map a whole network, capture at a mirror port or on the router and drop that file in.
+
+Hop counts and operating-system hints are read from TTLs, and paths between networks are
+inferred from the next hop each frame was handed to. They are good evidence, not measurements.
+
+## Large captures
+
+A capture of a busy network produces more than a browser can usefully draw, so the
+interface shows a reduced view and says so rather than implying it has everything:
+
+- The map keeps the busiest devices in each group and replaces the rest with one node
+  labelled "N more in …", which opens out when clicked. The tables still list every device.
+- How many nodes are drawn is worked out from the size of the window, so a bigger screen
+  really does show more; Grouped / More / Everything raises that budget by hand, and
+  whenever the map is reduced the current figure ("61 · 15/group") is on screen rather than
+  implied. At Everything nothing is held back, so the figure goes away.
+- Groups are laid out as nested boxes sized in proportion to what they hold, so the parts
+  of the network stay readable instead of overlapping into confetti.
+- The flows table loads the largest conversations and reports the full count.
+- Tables draw a few hundred rows at a time, while sorting and searching run over all of
+  them.
+
+Measured on an M2 Pro with a synthetic 1M-packet, 80 MB capture (5,200 hosts, 40,401
+flows), generated with `wiremap-engine gen-stress`:
+
+| | |
+|---|---|
+| Ingest, first read | 23 s, 660 MB peak |
+| Reopening the session | under 0.1 s (the model is cached) |
+| Map on screen | 0.3 s |
+| Search keystroke | ~130 ms |
+| Flows table | ~0.8 s |
+
+Those rows were measured before the map's layout was rewritten. On the same capture, at
+2560×1440, the nested layout measured this on 2026-12-10 — a six-character search, timed
+three rounds interleaved across the three settings in one page, since comparing separate
+runs compares the machine's mood rather than the code:
+
+| Show | Devices drawn | Time to switch | Typing a 6-character search |
+|---|---|---|---|
+| Grouped | 124, up to 31 per group | — (first map on screen 0.5 s) | 70–97 ms |
+| More | 372, up to 93 per group | 0.4 s | 523–555 ms |
+| Everything | all 5,200 | 5.5 s | 4.7–7.8 s |
+
+That last column is six keystrokes, not one, so it is not a like-for-like comparison with
+the 130 ms row above: per key it works out at roughly 12–16 ms, 90 ms and about a second.
+"Everything" does what it says on a capture this size, and at about a second per key it is
+slow, which the control's own tooltip warns about. Grouped on a large screen is the setting
+that stays fluid, and it is the default. No exception was raised at any setting.
+
+Keeping each cluster inside its own box is a hard bound applied after every tick of the
+force simulation, not a stronger pull towards the middle. A pull alone looked right on a
+small capture and failed on this one: charge and collision pushed the busiest clusters
+straight through their neighbours, and the local subnet ended up drawn on top of the
+internet.
+
+## Reading files you did not write
+
+A configuration file is untrusted input: it may be malformed, enormous, or crafted. Two
+properties are enforced and tested:
+
+- **No credential is stored.** Passwords, hashes, SNMP communities, pre-shared keys and
+  tokens are removed as each line is read, before anything reaches the model. Kept are
+  that a secret exists, how it is stored, and whether it is a published default.
+- **Work is bounded by the output, not the input.** Every loop driven by file contents is
+  capped, and whatever is refused is counted into `unparsed_lines` so a partly-read file
+  is never reported as a complete one.
+
+An independent review of the six parsers found five places where a file under a megabyte
+expanded into gigabytes, a redaction flaw that let a password through on a line holding
+more than one `key=value`, and two rules that raised false security findings. All are
+fixed, with a regression test each.
+
+## Building it yourself
+
+```sh
+git clone https://github.com/hrossoo/wiremap.git
+cd wiremap
+cargo run -p wiremap-app                       # the desktop app
+```
+
+The interface is built from `ui/` by the engine's build script, so a plain `cargo run` is
+enough; `npm install` in `ui/` is only needed to work on the interface itself. Rust (stable)
+and Node 20+ are the toolchains, and Wireshark must be installed — see
+[Requirements](#requirements).
+
+No capture files are kept in this repository. The test fixtures are written byte by byte in
+code (`wiremap-engine gen-fixtures`, or automatically by the tests), so there is no real
+traffic here to leak and the tests need no download.
+
+## Tests
+
+```sh
+cargo test --manifest-path engine/Cargo.toml   # the engine: 314 tests
+cd ui && npm test                              # the interface: 50 tests
+```
+
+The fixtures are synthesised rather than captured, so tests assert exact host, flow and flag
+counts, and no real address or credential is in the repository. Flow byte totals are also
+cross-checked against tshark's own conversation statistics, which catches accounting mistakes
+a self-consistent model would hide.
+
+The interface's tests cover the two things that are hard to see by looking: what the map
+does with a capture bigger than the one in front of you, and what the inspector refuses to
+show. The map is the awkward one, because a wrong picture still looks like a picture — so
+these assert the properties rather than the pixels. That it keeps to the node budget it
+reports, even when every group holds a single device. That no device is lost or counted
+twice between what is drawn and what is stood for. That the parts of the network are drawn
+beside each other rather than on top of each other. That the same capture lays out the same
+way whichever order its hosts arrive in. And that drawing a map does not alter the model it
+was drawn from.
+
+The rest cover what the interface claims. That a capture it could not read is never
+reported as a capture with nothing in it. That a finding cites the file its numbers count
+in — frame numbers start again at 1 in every capture and line numbers at 1 in every
+configuration file, so a number on its own points at something different in each. That
+following a carved file's "frame 412" opens frame 412 of *that* capture. And that no filter
+can be left in force with nothing on screen able to lift it.
+
+Each of those pins a real defect, found by reading the code against captures it had never
+been run on, or by looking at the running app. Each was checked by putting the defect back
+and watching the test fail: a test that has only ever seen working code has not been tested
+either.
+
+## Contributing
+
+Issues and pull requests are welcome. Two things make a change easy to accept:
+
+- **A test that fails without it.** For a bug fix, put the defect back and check the test
+  fails; a test that has only ever seen working code proves nothing.
+- **No new capture files.** Fixtures are generated in `engine/src/fixtures.rs` so that no
+  real traffic ever enters the repository. Add to that rather than attaching a pcap.
+
+If you are reporting a wrong map or a wrong finding, the most useful thing is what Wiremap
+said and what the capture actually contains — `wiremap-engine ingest <file>` prints the
+model as JSON, and it is safe to trim before sharing.
+
+## Licence
+
+[GNU Affero General Public License v3.0](LICENSE). You may use, study, change and share
+it; if you distribute a changed version, or run one as a service other people use over a
+network, you have to offer them its source under the same licence.
+
+Wiremap dissects packets with Wireshark's `tshark`, which it runs as a separate program and
+does not link against. Wireshark is GPL-2.0-or-later and is not included here — install it
+yourself. The optional geolocation data is DB-IP Lite, CC BY 4.0; it is downloaded by
+`scripts/fetch-geo-db.sh` rather than bundled, and the attribution it requires is shown in
+the interface wherever that data appears.
+
+## Support
+
+If Wiremap is useful to you, [sponsorship](https://github.com/sponsors/hrossoo) or
+[a coffee](https://ko-fi.com/hrosso) is appreciated and entirely optional. Bug reports are
+worth more.

@@ -1,0 +1,16 @@
+/target
+node_modules
+ui/dist
+fixtures/*.pcap
+fixtures/*.pcapng
+*.mmdb
+.DS_Store
+
+# Tauri writes these from tauri.conf.json
+app/gen
+
+# Backups taken before an edit, which are working files, not part of the project
+*.bak.*
+
+# TypeScript's incremental-build cache
+ui/tsconfig.tsbuildinfo

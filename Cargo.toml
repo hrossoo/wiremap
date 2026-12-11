@@ -1,0 +1,9 @@
+[workspace]
+members = ["engine", "app"]
+# Resolver 3 picks dependency versions compatible with the installed Rust, so the app
+# builds without requiring a toolchain upgrade.
+resolver = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

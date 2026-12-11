@@ -1,0 +1,84 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-ink-900 text-text antialiased;
+    font-feature-settings: 'tnum' 1, 'cv05' 1;
+  }
+  /* Keyboard focus must always be visible; pointer focus should not add noise. */
+  :focus-visible {
+    @apply outline outline-2 outline-offset-2 outline-sky-400;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-ink-500;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-line-bright;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply border-line bg-ink-800;
+  }
+  .btn {
+    @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-2
+      text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-45;
+    min-height: 2.25rem;
+  }
+  .btn-primary {
+    @apply btn bg-sky-500 text-ink-900 hover:bg-sky-400;
+  }
+  .btn-ghost {
+    @apply btn border border-line text-text-dim hover:border-line-bright hover:text-text;
+  }
+  .btn-danger {
+    @apply btn border border-rose-500/40 text-rose-300 hover:bg-rose-500/10;
+  }
+  /* Touch targets stay at least 44px on small screens. */
+  @media (max-width: 640px) {
+    .btn {
+      min-height: 2.75rem;
+    }
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full border border-line bg-ink-700 px-2 py-0.5
+      text-[11px] text-text-dim;
+  }
+  .th {
+    @apply sticky top-0 z-10 cursor-pointer select-none whitespace-nowrap border-b border-line
+      bg-ink-800 px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-text-dim;
+  }
+  .td {
+    @apply whitespace-nowrap border-b border-line/60 px-3 py-1.5 text-[12.5px];
+  }
+  .row-hover {
+    @apply cursor-pointer hover:bg-ink-700/70;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

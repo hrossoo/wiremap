@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Wiremap",
+  "version": "0.1.0",
+  "identifier": "ws.rosso.wiremap",
+  "build": {
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "DeveloperTool",
+    "shortDescription": "Network maps from packet captures",
+    "longDescription": "Drop a packet capture in, or record one, and get a map of the network it describes: every device found, what each one is, who it talked to, and the path its traffic took. Everything stays on this machine.",
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "pcap",
+          "pcapng"
+        ],
+        "name": "Packet capture",
+        "description": "Network packet capture",
+        "role": "Viewer"
+      }
+    ]
+  }
+}
