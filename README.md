@@ -275,13 +275,30 @@ fixed, with a regression test each.
 ```sh
 git clone https://github.com/hrossoo/wiremap.git
 cd wiremap
-cargo run -p wiremap-app                       # the desktop app
+cd ui && npm install && npm run build && cd ..   # the interface
+cargo run -p wiremap-app                         # the desktop app
 ```
 
-The interface is built from `ui/` by the engine's build script, so a plain `cargo run` is
-enough; `npm install` in `ui/` is only needed to work on the interface itself. Rust (stable)
-and Node 20+ are the toolchains, and Wireshark must be installed — see
-[Requirements](#requirements).
+The interface is compiled into the binary, so it has to be built first; the engine's build
+script stops with that instruction if you forget. Once `ui/dist` exists, later `cargo run`s
+pick it up on their own, and only a change to the interface needs the `npm run build` again.
+
+To work on the interface without rebuilding the binary each time, run the engine and Vite
+side by side instead:
+
+```sh
+cargo run -p wiremap-engine -- serve --port 8787   # the engine on the port Vite expects
+cd ui && npm run dev                               # Vite, which proxies /api to it
+```
+
+The engine prints an address at start-up carrying a token it minted for that run. Take the
+token from it and open `http://localhost:5173/?token=<token>`; the page keeps it for the
+rest of the session, so the address bar is clean after the first load. If something else
+already holds port 8787, run the engine wherever you like and point Vite at it with
+`WIREMAP_ENGINE=http://127.0.0.1:<port> npm run dev`.
+
+The toolchains are Rust (stable) and Node 18, 20 or 22 and up, which is what Vite 6 asks
+for. Wireshark must be installed — see [Requirements](#requirements).
 
 No capture files are kept in this repository. The test fixtures are written byte by byte in
 code (`wiremap-engine gen-fixtures`, or automatically by the tests), so there is no real
