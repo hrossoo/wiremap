@@ -381,6 +381,9 @@ pub fn router(state: Shared) -> Router {
         .route("/doctor", get(doctor))
         .route("/interfaces", get(interfaces))
         .route("/sessions", get(list_sessions).post(create_session))
+        // Not `/sessions/order`, which would sit in the same place as a session's own id
+        // and leave the two to be told apart by luck.
+        .route("/session-order", put(put_session_order))
         .route("/sessions/:id", get(get_session).patch(patch_session))
         .route("/sessions/:id", delete(delete_session))
         .route("/sessions/:id/model", get(get_model))
@@ -595,6 +598,29 @@ async fn create_session(
     Ok(Json(serde_json::to_value(meta).map_err(server_error)?))
 }
 
+#[derive(Deserialize)]
+struct SessionOrder {
+    order: Vec<String>,
+}
+
+/// Stores the order somebody arranged the session list into.
+///
+/// The whole list is sent, not a move, so two windows cannot interleave half a change
+/// each. Ids that name nothing are dropped rather than refused: a session deleted in
+/// another window should not make saving the order fail.
+async fn put_session_order(
+    State(s): State<Shared>,
+    Json(body): Json<SessionOrder>,
+) -> ApiResult<Json<serde_json::Value>> {
+    // A list longer than this is not an arrangement, it is a mistake or a flood.
+    const MOST: usize = 10_000;
+    let mut ids = body.order;
+    ids.truncate(MOST);
+    let kept = s.store.save_order(&ids)?;
+    emit(&s, Event::SessionsChanged);
+    Ok(Json(serde_json::json!({ "order": kept })))
+}
+
 async fn get_session(
     State(s): State<Shared>,
     Path(id): Path<String>,
@@ -718,13 +744,81 @@ async fn get_layout(
     Ok(Json(s.store.load_layout(&id)?))
 }
 
+/// Saves part of a session's layout without disturbing the rest of it.
+///
+/// The layout holds several unrelated things — where devices were dragged to, how big the
+/// panels were made — written by different parts of the interface at different moments.
+/// Storing the body as sent would mean whichever wrote last erased what the other had
+/// saved: arrange the map, drag a panel, and the arrangement is gone. Top-level keys are
+/// therefore merged into what is already there. Nothing nested is merged, so a key is
+/// still replaced whole, which is what lets an empty `pinned` mean "unpin everything".
 async fn put_layout(
     State(s): State<Shared>,
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> ApiResult<StatusCode> {
-    s.store.save_layout(&id, &body)?;
+    let merged = merged_layout(s.store.load_layout(&id)?, body);
+    s.store.save_layout(&id, &merged)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn merged_layout(held: serde_json::Value, incoming: serde_json::Value) -> serde_json::Value {
+    match (held, incoming) {
+        (serde_json::Value::Object(mut held), serde_json::Value::Object(incoming)) => {
+            for (k, v) in incoming {
+                held.insert(k, v);
+            }
+            serde_json::Value::Object(held)
+        }
+        // Nothing stored yet, or either side is not an object: take what was sent.
+        (_, incoming) => incoming,
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::merged_layout;
+    use serde_json::json;
+
+    #[test]
+    fn saving_one_part_of_the_layout_leaves_the_others_alone() {
+        // Two different parts of the interface write here, at different moments: the map
+        // when a device is dragged, the window when a panel is resized. Storing the body
+        // as sent meant the second erased the first — arrange the map, drag a panel, and
+        // the arrangement was gone.
+        let held = json!({ "pinned": { "ip:10.0.0.5": { "x": 10, "y": 20 } } });
+        let after = merged_layout(held, json!({ "panes": { "inspector": 420 } }));
+
+        assert_eq!(after["pinned"]["ip:10.0.0.5"]["x"], 10, "the pinned device survived");
+        assert_eq!(after["panes"]["inspector"], 420, "and the panel size was stored");
+
+        // And the other way round.
+        let back = merged_layout(after, json!({ "pinned": { "ip:10.0.0.6": { "x": 1, "y": 2 } } }));
+        assert_eq!(back["panes"]["inspector"], 420, "the panel size survived in its turn");
+        assert_eq!(
+            back["pinned"].as_object().map(|o| o.len()),
+            Some(1),
+            "a key is replaced whole, not merged into"
+        );
+    }
+
+    #[test]
+    fn an_empty_value_still_clears_what_it_names() {
+        // Unpinning everything is saved as an empty set of pinned devices. If keys were
+        // merged all the way down, that would not clear anything and the button would do
+        // nothing at all.
+        let held = json!({ "pinned": { "a": { "x": 1, "y": 2 } }, "panes": { "tables": 300 } });
+        let after = merged_layout(held, json!({ "pinned": {} }));
+
+        assert_eq!(after["pinned"], json!({}), "the pins are gone");
+        assert_eq!(after["panes"]["tables"], 300, "the panel size is not");
+    }
+
+    #[test]
+    fn a_layout_that_was_never_an_object_is_simply_replaced() {
+        assert_eq!(merged_layout(json!(null), json!({ "panes": { "tables": 1 } }))["panes"]["tables"], 1);
+        assert_eq!(merged_layout(json!("rubbish"), json!({ "a": 1 }))["a"], 1);
+    }
 }
 
 #[derive(Deserialize)]

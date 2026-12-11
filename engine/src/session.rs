@@ -221,7 +221,59 @@ impl Store {
             });
         }
         out.sort_by(|a, b| b.meta.updated.cmp(&a.meta.updated));
+        self.apply_saved_order(&mut out);
         Ok(out)
+    }
+
+    /// Puts the list into the order somebody arranged by hand, if they have.
+    ///
+    /// Sessions nobody has placed stay where the date put them, at the top, so a session
+    /// made just now is still the first thing on the screen rather than appearing at the
+    /// bottom of an arrangement made weeks ago. An id in the stored order that no longer
+    /// has a session is passed over, which is what makes a deletion need no cleanup.
+    fn apply_saved_order(&self, out: &mut Vec<SessionSummary>) {
+        let order = self.load_order();
+        if order.is_empty() {
+            return;
+        }
+        let place: std::collections::HashMap<&str, usize> = order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        out.sort_by_key(|s| match place.get(s.meta.id.as_str()) {
+            // Already sorted by date, and `sort_by_key` is stable, so everything that was
+            // never placed keeps that order among itself.
+            None => (0, 0),
+            Some(i) => (1, *i),
+        });
+    }
+
+    fn order_path(&self) -> PathBuf {
+        // A file, where every session is a directory, so `list` passes over it.
+        self.root.join("order.json")
+    }
+
+    pub fn load_order(&self) -> Vec<String> {
+        let Ok(text) = std::fs::read_to_string(self.order_path()) else {
+            return Vec::new();
+        };
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    /// Stores a hand-made order, keeping only ids that name a session that exists, and
+    /// only the first mention of each.
+    pub fn save_order(&self, ids: &[String]) -> Result<Vec<String>> {
+        let mut seen = std::collections::HashSet::new();
+        let kept: Vec<String> = ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .filter(|id| self.dir(id).map(|d| d.is_dir()).unwrap_or(false))
+            .cloned()
+            .collect();
+        std::fs::create_dir_all(&self.root)?;
+        write_json_atomically(&self.order_path(), &kept)?;
+        Ok(kept)
     }
 
     pub fn rename(&self, id: &str, name: &str) -> Result<SessionMeta> {

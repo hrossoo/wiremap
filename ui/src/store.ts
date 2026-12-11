@@ -85,6 +85,13 @@ interface State {
   animate: boolean
   inspectorOpen: boolean
 
+  /// How big the person has made each area, in pixels, or null where they have not said
+  /// and the built-in size is used. Kept per session, beside the pinned device positions,
+  /// because how you want the window divided up depends on what you are looking at: a
+  /// session full of carved files wants a tall table, one you are reading a map from wants
+  /// the map.
+  panes: Panes
+
   // --- actions
   init: () => Promise<void>
   refreshSessions: () => Promise<void>
@@ -119,7 +126,57 @@ interface State {
   toggleLabels: () => void
   toggleAnimate: () => void
   toggleInspector: () => void
+  /// Sets one area's size. `commit` writes it to the session; a drag passes false while
+  /// the pointer is moving and true when it is let go, so a drag is one write rather than
+  /// one per pixel.
+  setPane: (which: keyof Panes, px: number | null, commit?: boolean) => void
+  /// Puts the session list in this order and remembers it.
+  reorderSessions: (ids: string[]) => Promise<void>
   dismissError: () => void
+}
+
+export interface Panes {
+  /// Width of the details panel down the right.
+  inspector: number | null
+  /// Height of the traffic-over-time strip.
+  timeline: number | null
+  /// Height of the tables along the bottom.
+  tables: number | null
+}
+
+export const NO_PANES: Panes = { inspector: null, timeline: null, tables: null }
+
+/// What each area may be dragged to. The smallest sizes are what the thing inside still
+/// reads as itself rather than a sliver; the map's own minimum is what is left over, and
+/// is enforced where the dividers are drawn.
+export const PANE_LIMITS: Record<keyof Panes, { min: number; max: number; fallback: number }> = {
+  // The fallbacks are the sizes these areas had before any of this could be dragged:
+  // 22rem of details, 92px of lanes, 18rem of table.
+  inspector: { min: 240, max: 900, fallback: 352 },
+  timeline: { min: 48, max: 400, fallback: 92 },
+  tables: { min: 120, max: 1200, fallback: 288 },
+}
+
+export function clampPane(which: keyof Panes, px: number): number {
+  const { min, max } = PANE_LIMITS[which]
+  return Math.max(min, Math.min(max, Math.round(px)))
+}
+
+/// Reads back the sizes stored with a session's layout.
+///
+/// Anything unrecognised gives null, which means "use the built-in size": the file is on
+/// disk and could have been written by an older version, edited by hand, or be from a
+/// window far bigger than this one. Each size is clamped on the way in, so a stored width
+/// wider than the screen cannot leave the map with no room at all.
+export function readPanes(stored: unknown): Panes | null {
+  if (!stored || typeof stored !== 'object') return null
+  const panes = (stored as { panes?: unknown }).panes
+  if (!panes || typeof panes !== 'object') return null
+  const read = (which: keyof Panes) => {
+    const v = (panes as Record<string, unknown>)[which]
+    return typeof v === 'number' && Number.isFinite(v) ? clampPane(which, v) : null
+  }
+  return { inspector: read('inspector'), timeline: read('timeline'), tables: read('tables') }
 }
 
 /// Captures can hold anything; a config file is recognised by extension so it is routed
@@ -166,6 +223,7 @@ export const useStore = create<State>((set, get) => ({
   showLabels: true,
   animate: !prefersReducedMotion,
   inspectorOpen: true,
+  panes: NO_PANES,
 
   init: async () => {
     try {
@@ -230,6 +288,30 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
+  setPane: (which, px, commit = true) => {
+    const panes = { ...get().panes, [which]: px === null ? null : clampPane(which, px) }
+    set({ panes })
+    if (!commit) return
+    const id = get().session?.id
+    // Only the sizes are sent. The engine merges what it is given into the rest of the
+    // layout, so saving these does not disturb where the devices were dragged to.
+    if (id) void api.saveLayout(id, { panes }).catch(() => {})
+  },
+
+  reorderSessions: async (ids) => {
+    const by = new Map(get().sessions.map((s) => [s.id, s]))
+    const next = ids.map((id) => by.get(id)).filter((s): s is SessionSummary => Boolean(s))
+    // Shown in the new order straight away; if the engine refuses, the list is fetched
+    // again so nothing is left showing an order that was not stored.
+    set({ sessions: next })
+    try {
+      await api.setSessionOrder(ids)
+    } catch (e) {
+      set({ error: e instanceof Error ? e.message : String(e) })
+      void get().refreshSessions()
+    }
+  },
+
   openSession: async (id) => {
     set({
       loading: true,
@@ -242,12 +324,24 @@ export const useStore = create<State>((set, get) => ({
       expanded: [],
       packet: null,
       packetSource: null,
+      // Cleared rather than carried over: these belong to the session being left.
+      panes: NO_PANES,
     })
     try {
       const session = await api.getSession(id)
       set({ session })
-      const model = await api.model(id)
-      set({ model, loading: false, building: null })
+      // Both before the map appears, and both in the one update. Fetching the sizes
+      // afterwards meant the map was mounted and framed for areas of the built-in size,
+      // and then the saved sizes arrived and the space it had been framed for shrank
+      // under it — the map is not refitted on a resize, by design, so it stayed framed
+      // for a window it no longer had. On this machine that was a race; over a network
+      // it would lose every time.
+      const [model, saved] = await Promise.all([
+        api.model(id),
+        api.layout(id).catch(() => null),
+      ])
+      const panes = readPanes(saved)
+      set({ model, loading: false, building: null, ...(panes ? { panes } : {}) })
     } catch (e) {
       set({ loading: false, building: null, error: e instanceof Error ? e.message : String(e) })
     }

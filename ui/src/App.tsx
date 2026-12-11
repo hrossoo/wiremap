@@ -86,10 +86,18 @@ export function App() {
           <TopBar />
           <SourceBar />
           <FilterBar />
-          <div className="flex min-h-0 flex-1">
-            <main className="relative min-w-0 flex-1">
+          {/* The floor under the map. Every area below and beside it may be dragged, and
+              a size saved on a larger screen may be opened on a smaller one, so without
+              a floor here the map can be squeezed to nothing — and a map with no room
+              stops drawing itself, which is the black rectangle all over again. The
+              shortfall comes out of the areas that can give way, not out of this. */}
+          <div className="flex min-h-[200px] flex-1 shrink-0">
+            <main className="relative min-w-[320px] flex-1">
               {store.loading ? <Building /> : <MapCanvas />}
             </main>
+            {/* Each of these draws its own divider, because each of them decides for
+                itself whether it is on screen at all and a divider with nothing on the
+                far side of it is just a line in the way. */}
             <Inspector />
           </div>
           <Timeline />

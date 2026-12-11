@@ -14,7 +14,7 @@ as a single binary that serves the same interface to a browser on your own machi
 
 **Status:** everything described below works and is tested; see [Tests](#tests). It is
 built and tested on macOS (Apple Silicon) and on Linux (Debian 12, arm64), with the same
-337 engine tests passing on both. The desktop window is macOS-only so far: on Linux it
+341 engine tests passing on both. The desktop window is macOS-only so far: on Linux it
 runs as a single binary serving the same interface to a browser — see
 [Running it on Linux](#running-it-on-linux).
 
@@ -63,8 +63,21 @@ runs as a single binary serving the same interface to a browser — see
   community strings, cleartext admin protocols, DNS failures, refused and unanswered
   connections — each with the frame numbers that prove it.
 - **Sessions**: each piece of work is a session holding its own sources. Create one and
-  capture into it, create another and drop a file in. Wiremap scores how much two
-  sessions overlap, which is what a "these look like the same network" suggestion needs.
+  capture into it, create another and drop a file in. Drag a session by its handle to put
+  the list in an order of your own, which is remembered; a session made later still
+  appears at the top, where a new one is looked for. Wiremap scores how much two sessions
+  overlap, which is what a "these look like the same network" suggestion needs.
+- **A window you can arrange**: drag the dividers to decide how much room the map, the
+  details panel, the traffic strip and the tables each get. The sizes are kept per session,
+  beside the device positions, because what you want depends on what you are looking at:
+  reading a list of carved files wants a tall table, following a path wants the map. The
+  dividers work from the keyboard too — arrow keys move one, Enter puts it back — and a
+  double-click resets one. The map is rebuilt when the dragging stops rather than on every
+  pixel, since working out a layout for a large capture takes long enough that doing it
+  continuously would lock the window up. The map keeps a floor under it that nothing can
+  take: drag every divider as far as it goes, or open a layout saved on a much larger
+  screen, and the other areas give way instead — a map with no room is a map that stops
+  drawing itself.
 - **Device configurations**: drop in a router, switch or firewall configuration and its
   devices, VLANs and subnets join the map — even with no capture at all. Cisco IOS /
   IOS-XE / NX-OS, OPNsense and pfSense, MikroTik RouterOS, Junos, ArubaOS-Switch and
@@ -482,8 +495,8 @@ traffic here to leak and the tests need no download.
 ## Tests
 
 ```sh
-cargo test --manifest-path engine/Cargo.toml   # the engine: 337 tests
-cd ui && npm install && npm test               # the interface: 56 tests
+cargo test --manifest-path engine/Cargo.toml   # the engine: 341 tests
+cd ui && npm install && npm test               # the interface: 65 tests
 ```
 
 Neither needs the interface to have been built: `ui/dist` is only read by a build that
@@ -503,6 +516,14 @@ twice between what is drawn and what is stood for. That the parts of the network
 beside each other rather than on top of each other. That the same capture lays out the same
 way whichever order its hosts arrive in. And that drawing a map does not alter the model it
 was drawn from.
+
+One of these came from a bug report rather than from reading the code. A session with
+nothing in it yet draws a message where the map goes, which meant that at the moment the
+renderer was set up there was no canvas to set it up on — and nothing set it up again. So
+starting a capture in a fresh session left a black rectangle where the map belonged until
+the session was reloaded. That it is the same canvas afterwards, at the size of the window
+rather than a canvas element's 300×150 default, is now asserted; both assertions fail if
+the arrangement that caused it is put back.
 
 The rest cover what the interface claims. That a capture it could not read is never
 reported as a capture with nothing in it. That a finding cites the file its numbers count

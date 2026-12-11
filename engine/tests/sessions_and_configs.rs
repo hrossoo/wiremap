@@ -566,3 +566,70 @@ fn a_packet_summary_never_hands_over_a_credential() {
         "it should still be clear that a password was sent: {all}"
     );
 }
+
+/// The session list can be arranged by hand, by dragging rows. These are the rules that
+/// arrangement follows, which are the ones easy to get wrong: a session nobody has placed
+/// has to stay where the date put it rather than falling to the bottom of an old
+/// arrangement, and a deleted session has to drop out without leaving a hole or needing
+/// anything tidied up.
+#[test]
+fn a_hand_made_order_for_the_session_list_is_kept() {
+    let _g = lock();
+    let sb = Sandbox::new("order");
+    let store = sb.store();
+
+    let a = store.create("first made").unwrap();
+    let b = store.create("second made").unwrap();
+    let c = store.create("third made").unwrap();
+
+    let names = |s: &Store| {
+        s.list()
+            .unwrap()
+            .into_iter()
+            .map(|x| x.meta.name)
+            .collect::<Vec<_>>()
+    };
+
+    // With nothing arranged, all three are listed and none is lost. Which order they come
+    // in is not asserted here: they were made within the same second, and the date they
+    // are sorted by is only stored to the second, so all three are tied and the order is
+    // whatever reading the directory happened to give.
+    assert_eq!(names(&store).len(), 3);
+
+    // Arranged by hand, oldest first.
+    store
+        .save_order(&[a.id.clone(), b.id.clone(), c.id.clone()])
+        .unwrap();
+    assert_eq!(names(&store), vec!["first made", "second made", "third made"]);
+
+    // A session made after the arrangement has not been placed in it, so it belongs at
+    // the top where a new session is looked for, not at the end.
+    let _d = store.create("made afterwards").unwrap();
+    assert_eq!(
+        names(&store),
+        vec!["made afterwards", "first made", "second made", "third made"]
+    );
+
+    // Deleting one in the middle leaves the rest in order.
+    store.delete(&b.id).unwrap();
+    assert_eq!(
+        names(&store),
+        vec!["made afterwards", "first made", "third made"]
+    );
+
+    // An id that names nothing, and a repeat, are not stored.
+    let kept = store
+        .save_order(&[
+            c.id.clone(),
+            "s-does-not-exist".to_string(),
+            c.id.clone(),
+            a.id.clone(),
+        ])
+        .unwrap();
+    assert_eq!(kept, vec![c.id.clone(), a.id.clone()]);
+    assert_eq!(names(&store), vec!["made afterwards", "third made", "first made"]);
+
+    // The order is a file in the directory the sessions are folders in, so listing must
+    // not mistake it for a session.
+    assert_eq!(store.list().unwrap().len(), 3, "the order file is not a session");
+}

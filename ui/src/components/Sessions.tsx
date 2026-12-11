@@ -1,7 +1,118 @@
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { humanBytes, humanCount } from '../api'
 import { useStore } from '../store'
 import type { SessionSummary } from '../types'
+
+/// The list with one card put at a given place. Exported so the rule can be tested
+/// without a pointer. Returns the list it was given, by
+/// identity, when the move would do nothing, so a caller can tell "no change" cheaply.
+export function moved(list: string[], id: string, to: number): string[] {
+  const from = list.indexOf(id)
+  if (from < 0 || to < 0 || to >= list.length || to === from) return list
+  const next = list.slice()
+  next.splice(from, 1)
+  next.splice(to, 0, id)
+  return next
+}
+
+/// Dragging sessions into an order of your own.
+///
+/// Pointer events rather than HTML drag-and-drop, for two reasons: the window already
+/// listens for dropped files everywhere, and the desktop shell takes native file drops
+/// over, which is reported to swallow HTML drag events. Pointer events also cover touch,
+/// and leave a plain click on a card meaning "open this session".
+///
+/// While a drag is going on the order shown is held here and nothing is sent; the engine
+/// is told once, when the card is let go.
+function useReorder(ids: string[]) {
+  const reorder = useStore((s) => s.reorderSessions)
+  const [dragging, setDragging] = useState<string | null>(null)
+  const [preview, setPreview] = useState<string[] | null>(null)
+  const cards = useRef(new Map<string, HTMLElement>())
+
+  const register = useCallback((id: string, el: HTMLElement | null) => {
+    if (el) cards.current.set(id, el)
+    else cards.current.delete(id)
+  }, [])
+
+  const shown = preview ?? ids
+
+  const start = (id: string) => (e: React.PointerEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setDragging(id)
+    setPreview(ids)
+    // The order as it stands during the drag, kept here rather than read back from state:
+    // the listeners below are made once, so anything they read from the render they were
+    // made in is frozen at the moment the drag started.
+    let latest = ids
+    // Where each place in the list sits on screen, in list order, as it is right now.
+    const slots = ids
+      .map((cardId) => cards.current.get(cardId)?.getBoundingClientRect())
+      .filter((r): r is DOMRect => Boolean(r))
+
+    const onMove = (ev: PointerEvent) => {
+      // Which place in the list the pointer is over, worked out from where the places
+      // *are*, measured once when the drag began.
+      //
+      // Measuring the cards as the drag goes along looks more obvious and does not work:
+      // the cards are rearranged as the order changes, the page has not necessarily been
+      // redrawn by the time the next movement arrives, and so the measurements describe
+      // an arrangement that is one step out of date. Dragging a card to the end of the
+      // list left it a place short of the end. The places themselves never move — only
+      // which card is sitting in each of them — so they are the thing to measure.
+      let to = -1
+      let best = Infinity
+      slots.forEach((r, i) => {
+        const dx = ev.clientX - (r.left + r.width / 2)
+        const dy = ev.clientY - (r.top + r.height / 2)
+        const d = dx * dx + dy * dy
+        if (d < best) {
+          best = d
+          to = i
+        }
+      })
+      if (to < 0) return
+      const next = moved(latest, id, to)
+      if (next === latest) return
+      latest = next
+      setPreview(latest)
+    }
+
+    const finish = () => {
+      // On window, not on the handle: dragging reorders the cards, and moving a card in
+      // the page takes the pointer capture off it, after which the handle never hears
+      // that the drag ended. The order was then shown rearranged and silently never
+      // saved — it came back as it was on the next reload.
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      setDragging(null)
+      setPreview(null)
+      const same = latest.length === ids.length && latest.every((v, i) => v === ids[i])
+      if (!same) void reorder(latest)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+  }
+
+  /// The same thing without a pointer: Alt with an arrow key moves the focused card one
+  /// place. Without this the order could only be set by dragging, which is no use to
+  /// anyone working by keyboard.
+  const nudge = (id: string) => (e: React.KeyboardEvent) => {
+    if (!e.altKey) return
+    const earlier = e.key === 'ArrowLeft' || e.key === 'ArrowUp'
+    const later = e.key === 'ArrowRight' || e.key === 'ArrowDown'
+    if (!earlier && !later) return
+    e.preventDefault()
+    const at = ids.indexOf(id)
+    const next = moved(ids, id, earlier ? at - 1 : at + 1)
+    if (next !== ids) void reorder(next)
+  }
+
+  return { shown, dragging, register, start, nudge }
+}
 
 /// The start screen: pick up where you left off, or begin something new.
 export function SessionList() {
@@ -9,6 +120,9 @@ export function SessionList() {
   const [name, setName] = useState('')
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+
+  const byId = new Map(store.sessions.map((s) => [s.id, s]))
+  const order = useReorder(store.sessions.map((s) => s.id))
 
   const create = async () => {
     setBusy(true)
@@ -63,17 +177,30 @@ export function SessionList() {
         {store.sessions.length === 0
           ? 'No sessions yet'
           : `${humanCount(store.sessions.length)} session${store.sessions.length === 1 ? '' : 's'}`}
+        {store.sessions.length > 1 && (
+          <span className="ml-2 font-normal text-text-dim/70">
+            · drag a card by its handle to put them in your own order
+          </span>
+        )}
       </h2>
 
       <div className="grid gap-3 sm:grid-cols-2">
-        {store.sessions.map((s) => (
-          <SessionCard
-            key={s.id}
-            session={s}
-            onOpen={() => store.openSession(s.id)}
-            onDelete={() => setConfirmDelete(s.id)}
-          />
-        ))}
+        {order.shown.map((id) => {
+          const s = byId.get(id)
+          if (!s) return null
+          return (
+            <SessionCard
+              key={s.id}
+              session={s}
+              dragging={order.dragging === s.id}
+              register={order.register}
+              onGrab={order.start(s.id)}
+              onNudge={order.nudge(s.id)}
+              onOpen={() => store.openSession(s.id)}
+              onDelete={() => setConfirmDelete(s.id)}
+            />
+          )
+        })}
       </div>
 
       {confirmDelete && (
@@ -92,23 +219,57 @@ export function SessionList() {
 
 function SessionCard({
   session,
+  dragging,
+  register,
+  onGrab,
+  onNudge,
   onOpen,
   onDelete,
 }: {
   session: SessionSummary
+  dragging: boolean
+  register: (id: string, el: HTMLElement | null) => void
+  onGrab: (e: React.PointerEvent) => void
+  onNudge: (e: React.KeyboardEvent) => void
   onOpen: () => void
   onDelete: () => void
 }) {
   const captures = session.sources.filter((s) => s.kind !== 'config').length
   const configs = session.sources.filter((s) => s.kind === 'config').length
   return (
-    <div className="panel group rounded-xl border p-4 transition hover:border-line-bright">
+    <div
+      ref={(el) => register(session.id, el)}
+      className={`panel group relative rounded-xl border p-4 transition hover:border-line-bright ${
+        dragging ? 'border-sky-400 opacity-70 shadow-xl' : ''
+      }`}
+    >
+      {/* The handle: a card is dragged by this and opened by anywhere else, so neither
+          gets in the way of the other. Always rendered rather than appearing on hover,
+          because on a touch screen there is no hover to appear on. */}
+      <button
+        onPointerDown={onGrab}
+        onKeyDown={onNudge}
+        aria-label={`Move ${session.name}. Hold Alt with an arrow key to move it one place.`}
+        title="Drag to reorder · Alt with an arrow key moves it one place"
+        className="absolute right-2 top-2 flex h-11 w-11 cursor-grab touch-none items-center justify-center
+          rounded-md text-text-dim/50 transition hover:bg-ink-600 hover:text-text
+          focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 active:cursor-grabbing"
+      >
+        <svg width="10" height="16" viewBox="0 0 10 16" aria-hidden fill="currentColor">
+          {[0, 1, 2].map((row) =>
+            [0, 1].map((col) => (
+              <circle key={`${row}-${col}`} cx={1.5 + col * 7} cy={3 + row * 5} r="1.5" />
+            )),
+          )}
+        </svg>
+      </button>
       <button
         onClick={onOpen}
         className="w-full cursor-pointer text-left focus-visible:outline-none"
         aria-label={`Open session ${session.name}`}
       >
-        <div className="flex items-start justify-between gap-2">
+        {/* Room on the right for the handle, which is drawn over this row. */}
+        <div className="flex items-start justify-between gap-2 pr-12">
           <h3 className="truncate text-sm font-medium">{session.name}</h3>
           {session.flags > 0 && (
             <span className="shrink-0 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">

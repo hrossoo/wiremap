@@ -131,6 +131,14 @@ export const api = {
   deleteSession: (id: string) => request<void>(`/sessions/${id}`, { method: 'DELETE' }),
 
   model: (id: string) => request<Model>(`/sessions/${id}/model`),
+  /// The order the session list has been arranged into. The whole list is sent rather
+  /// than one move, so two windows cannot each store half a change.
+  setSessionOrder: (ids: string[]) =>
+    request<{ order: string[] }>('/session-order', {
+      method: 'PUT',
+      body: JSON.stringify({ order: ids }),
+    }),
+
   layout: (id: string) => request<Record<string, unknown>>(`/sessions/${id}/layout`),
   saveLayout: (id: string, layout: unknown) =>
     request<void>(`/sessions/${id}/layout`, { method: 'PUT', body: JSON.stringify(layout) }),

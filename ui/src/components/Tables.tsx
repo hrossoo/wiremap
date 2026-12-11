@@ -10,6 +10,7 @@ import {
   type Tab,
 } from '../store'
 import type { Flow, Host, Model } from '../types'
+import { Divider } from './Divider'
 import { CredentialCard, FlagCard } from './Inspector'
 import { Objects } from './Objects'
 import { PacketInspector } from './PacketInspector'
@@ -54,10 +55,21 @@ export function Tables() {
   }
 
   // The packet inspector and the object list both want room; the others are fine short.
-  const height = !open ? '' : tall ? 'h-[62vh]' : 'h-72'
+  // A size the person dragged to beats either, because they have said what they want and
+  // having it overruled by opening a packet would feel like the window fighting back.
+  const chosen = store.panes.tables
+  const heightClass = chosen !== null || !open ? '' : tall ? 'h-[62vh]' : 'h-72'
 
   return (
-    <section className={`flex shrink-0 flex-col border-t border-line bg-ink-800 ${height}`}>
+    <>
+      {/* Nothing to resize while the tables are closed: the row of tabs is all there is. */}
+      {open && <Divider pane="tables" side="above" label="the tables" />}
+      <section
+        className={`flex min-h-0 shrink flex-col overflow-hidden bg-ink-800 ${
+          open ? '' : 'border-t border-line'
+        } ${heightClass}`}
+        style={chosen !== null && open ? { height: chosen } : undefined}
+      >
       <div className="flex items-center gap-1 overflow-x-auto px-2 py-1.5">
         {TABS.map((t) => (
           <button
@@ -126,7 +138,8 @@ export function Tables() {
           {store.tab === 'packets' && <PacketInspector />}
         </div>
       )}
-    </section>
+      </section>
+    </>
   )
 }
 

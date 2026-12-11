@@ -3,7 +3,9 @@ import { humanBytes, humanDuration } from '../api'
 import { appColour } from '../map/draw'
 import { activeModel, useStore } from '../store'
 import type { Model } from '../types'
+import { Divider } from './Divider'
 
+/// How tall the lanes are when nobody has said otherwise.
 const HEIGHT = 92
 const LANE_LIMIT = 7
 
@@ -20,6 +22,10 @@ export function Timeline() {
 
 function TimelineStrip({ model }: { model: Model }) {
   const store = useStore()
+  // The strip is as tall as it has been dragged to be. This is the height of the lanes
+  // themselves, not of the whole section, so the row of controls above them is not part
+  // of what a drag is adjusting.
+  const height = store.panes.timeline ?? HEIGHT
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const [width, setWidth] = useState(0)
   const dragRef = useRef<{ from: number } | null>(null)
@@ -90,7 +96,9 @@ function TimelineStrip({ model }: { model: Model }) {
     : `whole capture · ${humanDuration(model.stats.duration_secs)}`
 
   return (
-    <section className="shrink-0 border-t border-line bg-ink-800" aria-label="Traffic over time">
+    <>
+    <Divider pane="timeline" side="above" label="the traffic strip" />
+    <section className="min-h-0 shrink overflow-hidden bg-ink-800" aria-label="Traffic over time">
       <div className="flex items-center gap-3 px-4 pb-1 pt-2">
         <h2 className="text-[11px] font-semibold uppercase tracking-wide text-text-dim">Timeline</h2>
         <span className="text-[11px] text-text-dim">{windowLabel}</span>
@@ -124,10 +132,10 @@ function TimelineStrip({ model }: { model: Model }) {
       </div>
 
       <div ref={wrapRef} className="relative px-4 pb-2">
-        <TimelineCanvas model={model} lanes={lanes} width={width} window={win} />
+        <TimelineCanvas model={model} lanes={lanes} width={width} window={win} height={height} />
         <div
           className="absolute inset-x-4 top-0 cursor-crosshair"
-          style={{ height: HEIGHT }}
+          style={{ height }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
@@ -155,7 +163,7 @@ function TimelineStrip({ model }: { model: Model }) {
           {win && (
             <div
               className="pointer-events-none absolute top-0 border-x border-sky-400/70 bg-sky-400/10"
-              style={{ left: toX(win[0]), width: Math.max(2, toX(win[1] + 1) - toX(win[0])), height: HEIGHT }}
+              style={{ left: toX(win[0]), width: Math.max(2, toX(win[1] + 1) - toX(win[0])), height }}
             />
           )}
         </div>
@@ -206,6 +214,7 @@ function TimelineStrip({ model }: { model: Model }) {
         )}
       </div>
     </section>
+    </>
   )
 }
 
@@ -216,11 +225,13 @@ const TimelineCanvas = ({
   lanes,
   width,
   window: win,
+  height,
 }: {
   model: Model
   lanes: Model['timeline']['by_app']
   width: number
   window: [number, number] | null
+  height: number
 }) => {
   const ref = useRef<HTMLCanvasElement | null>(null)
 
@@ -229,17 +240,17 @@ const TimelineCanvas = ({
     if (!canvas || width < 10) return
     const dpr = window.devicePixelRatio || 1
     canvas.width = Math.floor(width * dpr)
-    canvas.height = Math.floor(HEIGHT * dpr)
+    canvas.height = Math.floor(height * dpr)
     canvas.style.width = `${width}px`
-    canvas.style.height = `${HEIGHT}px`
+    canvas.style.height = `${height}px`
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.save()
     ctx.scale(dpr, dpr)
-    ctx.clearRect(0, 0, width, HEIGHT)
+    ctx.clearRect(0, 0, width, height)
 
     const buckets = model.timeline.buckets
-    const laneH = lanes.length ? HEIGHT / lanes.length : HEIGHT
+    const laneH = lanes.length ? height / lanes.length : height
     const colW = Math.max(1, width / buckets)
 
     lanes.forEach((lane, i) => {
@@ -259,7 +270,7 @@ const TimelineCanvas = ({
       ctx.fillRect(0, base, width, 1)
     })
     ctx.restore()
-  }, [model, lanes, width, win])
+  }, [model, lanes, width, win, height])
 
-  return <canvas ref={ref} className="block" style={{ height: HEIGHT }} />
+  return <canvas ref={ref} className="block" style={{ height }} />
 }

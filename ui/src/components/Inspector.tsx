@@ -2,8 +2,9 @@ import { useMemo, useState } from 'react'
 import { api, humanBytes, humanCount, humanDuration } from '../api'
 import { appColour } from '../map/draw'
 import { DEVICE_LABEL } from '../map/icons'
-import { activeModel, hostsInZone, useStore } from '../store'
+import { activeModel, hostsInZone, PANE_LIMITS, useStore } from '../store'
 import type { Credential, Flag, Host, Link, Model } from '../types'
+import { Divider } from './Divider'
 
 /// Detail for whatever is selected. Everything here is traceable: a claim about a device
 /// says which protocol said so, and a flag says which packets show it.
@@ -13,13 +14,19 @@ export function Inspector() {
   if (!store.inspectorOpen) return null
 
   return (
-    <aside className="flex w-[22rem] shrink-0 flex-col overflow-hidden border-l border-line bg-ink-800">
-      {!model || !store.selected ? (
-        <Overview model={model} />
-      ) : (
-        <HostDetail model={model} id={store.selected} />
-      )}
-    </aside>
+    <>
+      <Divider pane="inspector" side="left-of" label="the details panel" keepFree={320} />
+      <aside
+        className="flex min-w-0 shrink flex-col overflow-hidden bg-ink-800"
+        style={{ width: store.panes.inspector ?? PANE_LIMITS.inspector.fallback }}
+      >
+        {!model || !store.selected ? (
+          <Overview model={model} />
+        ) : (
+          <HostDetail model={model} id={store.selected} />
+        )}
+      </aside>
+    </>
   )
 }
 

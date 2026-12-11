@@ -17,8 +17,16 @@ const MIN_SCALE = 0.15
 const MAX_SCALE = 4
 
 export function MapCanvas() {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const wrapRef = useRef<HTMLDivElement | null>(null)
+  // These two are held as state, not refs, so that the effects below re-run if the
+  // element they work on is ever replaced. They used to be refs read by effects with no
+  // dependencies, which meant the effects ran once, at mount. A session with nothing in
+  // it yet drew a message instead of a canvas, so at that moment there was no canvas to
+  // find: the renderer was never built and the animation loop never started. When packets
+  // then arrived — from a live capture, or from a file added to an empty session — the
+  // canvas appeared with nothing behind it and stayed blank, a black rectangle where the
+  // map should be, until the session was reloaded and the component mounted afresh.
+  const [canvasEl, setCanvasEl] = useState<HTMLCanvasElement | null>(null)
+  const [wrapEl, setWrapEl] = useState<HTMLDivElement | null>(null)
   const rendererRef = useRef<MapRenderer | null>(null)
   const stateRef = useRef<DrawState | null>(null)
   const rafRef = useRef<number | null>(null)
@@ -60,26 +68,44 @@ export function MapCanvas() {
 
   // Follow the container's size.
   useEffect(() => {
-    const el = wrapRef.current
-    if (!el) return
+    if (!wrapEl) return
     const ro = new ResizeObserver(() => {
-      const r = el.getBoundingClientRect()
+      const r = wrapEl.getBoundingClientRect()
       setSize({ w: Math.max(1, r.width), h: Math.max(1, r.height) })
     })
-    ro.observe(el)
-    const r = el.getBoundingClientRect()
+    ro.observe(wrapEl)
+    const r = wrapEl.getBoundingClientRect()
     setSize({ w: Math.max(1, r.width), h: Math.max(1, r.height) })
     return () => ro.disconnect()
-  }, [])
+  }, [wrapEl])
+
+  // The size the layout is built for, which follows the real size only once it has
+  // stopped changing. Working out a layout costs tens of milliseconds on a small capture
+  // and seconds on a large one at full detail, so doing it for every intermediate size
+  // while a panel divider or a window edge is being dragged would lock the window up for
+  // as long as the drag lasted. The canvas itself keeps following the real size, so the
+  // picture stretches during a drag and is rebuilt once, when the dragging stops.
+  const [settled, setSettled] = useState({ w: 0, h: 0 })
+  useEffect(() => {
+    // The first real measurement is taken at once: waiting would leave the map blank for
+    // no reason, and there is nothing being dragged yet.
+    if (settled.w < 10) {
+      setSettled(size)
+      return
+    }
+    if (settled.w === size.w && settled.h === size.h) return
+    const t = window.setTimeout(() => setSettled(size), 140)
+    return () => window.clearTimeout(t)
+  }, [size, settled.w, settled.h])
 
   // Where each node sat last time, so a rebuilt layout starts from the picture already
   // on screen instead of rearranging itself under the cursor.
   const lastPositions = useRef<Record<string, { x: number; y: number }>>({})
   const layout: Layout | null = useMemo(() => {
-    if (!model || size.w < 10 || model.hosts.length === 0) return null
+    if (!model || settled.w < 10 || model.hosts.length === 0) return null
     const l = computeLayout(model, {
-      width: size.w,
-      height: size.h,
+      width: settled.w,
+      height: settled.h,
       pinned,
       previous: lastPositions.current,
       detail: store.detail,
@@ -89,21 +115,26 @@ export function MapCanvas() {
     for (const n of l.nodes) next[n.id] = { x: n.x, y: n.y }
     lastPositions.current = next
     return l
-  }, [model, size.w, size.h, pinned, store.detail, store.expanded])
+  }, [model, settled.w, settled.h, pinned, store.detail, store.expanded])
 
-  // The view is fitted once per session and once per resize, never on every rebuild.
-  // A live capture replaces the model about once a second, and refitting then would
-  // throw away the zoom and pan the person had just set.
+  // The view is fitted once per session, never on every rebuild. A live capture replaces
+  // the model about once a second, and refitting then would throw away the zoom and pan
+  // the person had just set.
+  //
+  // Nor is it refitted when the window or a panel changes size. It used to be, and that
+  // made every pixel of a divider drag throw away the view you had set up; making room to
+  // look at something closely is a poor moment to be zoomed back out. `Fit` does it when
+  // it is wanted.
   const fittedFor = useRef<string | null>(null)
   useEffect(() => {
-    if (!layout || size.w < 10) return
+    if (!layout || settled.w < 10) return
     // Changing the density is a request to see a different amount of the network, so the
     // view is refitted then too; a live capture rebuilding the model is not.
-    const key = `${sessionId}|${Math.round(size.w)}x${Math.round(size.h)}|${store.detail}`
+    const key = `${sessionId}|${store.detail}`
     if (fittedFor.current === key) return
     fittedFor.current = key
-    camRef.current = fitCamera(layout, size.w, size.h)
-  }, [layout, size.w, size.h, sessionId, store.detail])
+    camRef.current = fitCamera(layout, settled.w, settled.h)
+  }, [layout, settled.w, settled.h, sessionId, store.detail])
 
   // What stays bright: the search, the chosen protocol and the chosen part of the
   // network together, so clicking a protocol chip lights the devices that used it.
@@ -166,10 +197,18 @@ export function MapCanvas() {
 
   // One renderer, one animation loop.
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const renderer = new MapRenderer(canvas)
+    if (!canvasEl) return
+    const renderer = new MapRenderer(canvasEl)
     rendererRef.current = renderer
+    // A renderer built after the size and the draw state were already settled has missed
+    // both, and the effects that set them will not run again on its account. So it takes
+    // them now: without the resize it would draw at the canvas element's default 300×150
+    // whatever the window's size, and without the seed there would be no traffic dots.
+    // Measured here rather than read from `size`, so that this effect does not have to
+    // depend on the size and rebuild the renderer every time the window changes.
+    const r = wrapEl?.getBoundingClientRect()
+    renderer.resize(Math.max(1, r?.width ?? 1), Math.max(1, r?.height ?? 1), window.devicePixelRatio || 1)
+    if (stateRef.current) renderer.seedParticles(stateRef.current)
     let running = true
     const loop = (now: number) => {
       if (!running) return
@@ -186,7 +225,7 @@ export function MapCanvas() {
       if (rafRef.current) cancelAnimationFrame(rafRef.current)
       rendererRef.current = null
     }
-  }, [])
+  }, [canvasEl, wrapEl])
 
   useEffect(() => {
     rendererRef.current?.resize(size.w, size.h, window.devicePixelRatio || 1)
@@ -280,23 +319,21 @@ export function MapCanvas() {
     if (layout) camRef.current = fitCamera(layout, size.w, size.h)
   }
 
+
   const clearPins = () => {
     savePinned({})
   }
 
-  if (!model || model.hosts.length === 0) {
-    return (
-      <div ref={wrapRef} className="relative h-full w-full">
-        <EmptyMap model={model} />
-      </div>
-    )
-  }
+  // One tree, whatever there is to draw. The canvas is always mounted — a session with
+  // nothing in it yet shows the message over the top of it — so the renderer and the size
+  // observer are set up once and are still the right ones when the first packets land.
+  const nothingToDraw = !model || model.hosts.length === 0
 
   return (
-    <div ref={wrapRef} className="relative h-full w-full overflow-hidden">
+    <div ref={setWrapEl} className="relative h-full w-full overflow-hidden">
       <canvas
-        ref={canvasRef}
-        className="block h-full w-full touch-none"
+        ref={setCanvasEl}
+        className={`block h-full w-full touch-none ${nothingToDraw ? 'pointer-events-none' : ''}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -304,31 +341,42 @@ export function MapCanvas() {
         onWheel={onWheel}
         onPointerLeave={() => store.setHover(null)}
       />
-      <MapLegend />
-      <div className="pointer-events-none absolute right-3 top-3 flex max-w-[22rem] flex-col items-end gap-2">
-        <div className="pointer-events-auto flex gap-1 rounded-lg border border-line bg-ink-800/90 p-1 backdrop-blur">
-          <DensityControl layout={layout} />
-          <span className="my-1 w-px bg-line" />
-          <MapButton onClick={resetView} title="Fit the whole map in view">
-            Fit
-          </MapButton>
-          <MapButton onClick={store.toggleLabels} active={store.showLabels} title="Show device names">
-            Labels
-          </MapButton>
-          <MapButton
-            onClick={store.toggleAnimate}
-            active={store.animate}
-            title="Animate traffic along each link"
-          >
-            Traffic
-          </MapButton>
-          {Object.keys(pinned).length > 0 && (
-            <MapButton onClick={clearPins} title="Let the layout arrange itself again">
-              Unpin {Object.keys(pinned).length}
-            </MapButton>
-          )}
+      {/* Over the canvas rather than instead of it, so that the canvas the renderer was
+          given is the same one the map is later drawn on. */}
+      {nothingToDraw && (
+        <div className="absolute inset-0">
+          <EmptyMap model={model} />
         </div>
-      </div>
+      )}
+      {!nothingToDraw && (
+        <>
+          <MapLegend />
+          <div className="pointer-events-none absolute right-3 top-3 flex max-w-[22rem] flex-col items-end gap-2">
+            <div className="pointer-events-auto flex gap-1 rounded-lg border border-line bg-ink-800/90 p-1 backdrop-blur">
+              <DensityControl layout={layout} />
+              <span className="my-1 w-px bg-line" />
+              <MapButton onClick={resetView} title="Fit the whole map in view">
+                Fit
+              </MapButton>
+              <MapButton onClick={store.toggleLabels} active={store.showLabels} title="Show device names">
+                Labels
+              </MapButton>
+              <MapButton
+                onClick={store.toggleAnimate}
+                active={store.animate}
+                title="Animate traffic along each link"
+              >
+                Traffic
+              </MapButton>
+              {Object.keys(pinned).length > 0 && (
+                <MapButton onClick={clearPins} title="Let the layout arrange itself again">
+                  Unpin {Object.keys(pinned).length}
+                </MapButton>
+              )}
+            </div>
+          </div>
+        </>
+      )}
       {/* Bottom right, beside the key: the top of the map is where the zone names are
           written, and a panel there covers the thing it is talking about. */}
       {layout && (layout.collapsed.length > 0 || store.expanded.length > 0) && (
