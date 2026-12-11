@@ -212,9 +212,9 @@ Wiremap checks that a request which changes something came from its own page, by
 where the page says it came from against the name the request was addressed to. A proxy
 that passes its own address along instead of the one in the browser's address bar breaks
 that comparison, and **every write is then refused with a 403** while reading carries on
-working — a confusing failure to meet, so here is a configuration that does work. This one
-was run against the engine and checked: writes go through, the live-update socket upgrades,
-and a guesser who sends their own `X-Forwarded-For` is still made to wait.
+working — a confusing thing to run into, because the interface loads and then quietly
+declines to do anything. nginx out of the box behaves exactly that way. Here is a
+configuration that does not.
 
 ```nginx
 map $http_upgrade $connection_upgrade { default upgrade; '' close; }
@@ -228,7 +228,7 @@ server {
   location / {
     proxy_pass http://127.0.0.1:8787;
 
-    proxy_set_header Host $host;                 # without this every write gets a 403
+    proxy_set_header Host $http_host;            # without this every write gets a 403
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
 
@@ -241,11 +241,32 @@ server {
 }
 ```
 
-`proxy_set_header Host $host` is the line to get right: nginx otherwise sends the address
-it is proxying to, which is not the one the browser used. Caddy passes the original host
-through by default and needs none of this. Behind the proxy, run the engine with
-`serve --require-login` and nothing else — no `--bind`, no certificate — so that only the
-proxy can reach it.
+`proxy_set_header Host $http_host` is the line to get right. Left out, nginx sends the
+address it is proxying to rather than the name the browser used, and every write is
+refused. `$http_host` and not `$host`, because `$host` drops the port: on a proxy
+listening anywhere other than 443 the browser says `wiremap.example.com:8443` and `$host`
+says `wiremap.example.com`, which is a different name and refused just the same.
+`$http_host` is the header exactly as it arrived.
+
+Behind the proxy, run the engine as `serve --port 8787 --require-login` — no `--bind` and
+no certificate of its own, so that only the proxy can reach it. Name the port: left out,
+the engine takes any free one and the proxy has nothing to point at.
+
+Caddy needs none of the above. This was enough, with no header lines at all:
+
+```caddy
+wiremap.example.com {
+  reverse_proxy 127.0.0.1:8787
+}
+```
+
+What was actually run, in a container: through both proxies, writes accepted, the
+live-update socket upgraded (101), and that socket refused when not signed in (401).
+Through nginx additionally, a guesser sending a different `X-Forwarded-For` on every
+attempt is still made to wait, and writes work over HTTP/2 as well as HTTP/1.1. The socket
+over HTTP/2 was not tested, because the tool used cannot ask for an upgrade that way at
+all — browsers open the socket over HTTP/1.1 — so that is a gap in the test rather than a
+known fault.
 
 `X-Forwarded-For` is read only from a connection that came from the same machine, which is
 where the proxy is, and only the last address in it is believed: a proxy appends what it
