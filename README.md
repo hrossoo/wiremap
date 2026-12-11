@@ -353,6 +353,20 @@ If you are reporting a wrong map or a wrong finding, the most useful thing is wh
 said and what the capture actually contains — `wiremap-engine ingest <file>` prints the
 model as JSON, and it is safe to trim before sharing.
 
+## Where the idea came from
+
+[Teleseer](https://cyberspatial.com/teleseer/), by Cyberspatial. It is a network
+intelligence platform that reads a network's traffic and builds, in its own words, "the
+network map, asset inventory, and event timeline for you" — and seeing a capture become a
+picture of a network, instead of a list of packets, is the idea this is built on.
+
+The comparison is not a flattering one, and it is not meant to be: Teleseer is a product
+with a company behind it, built for IT, OT and defence networks, and this is one person's
+desktop app for reading a capture on their own machine. What is different here is the
+scope, not the ambition — Wiremap reads files and this machine's own interfaces, keeps
+everything local, and is yours to change under the AGPL. If you want the full version of
+this idea, theirs is the one to look at.
+
 ## Licence
 
 [GNU Affero General Public License v3.0](LICENSE). You may use, study, change and share
