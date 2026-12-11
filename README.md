@@ -90,7 +90,8 @@ offers to do this). Capture files work without it.
 
 ## Running it
 
-As a desktop app:
+The interface is compiled into the binary, so build it once first — see
+[Building it yourself](#building-it-yourself). Then, as a desktop app:
 
 ```sh
 cargo run -p wiremap-app          # run it
@@ -109,14 +110,8 @@ cargo build --release -p wiremap-engine --features embed-ui
 ./target/release/wiremap-engine serve
 ```
 
-During development, run the two halves separately:
-
-```sh
-cargo run -p wiremap-engine -- serve --port 8787    # engine
-cd ui && npm run dev                                # interface on :5173
-```
-
-Open the `?token=…` URL the engine printed, but on port 5173.
+To work on the interface, run the two halves separately instead — see
+[Building it yourself](#building-it-yourself).
 
 ### Other commands
 
@@ -134,7 +129,8 @@ engine/     Rust. Dissection via tshark, identity resolution, flows, timeline, f
             session storage, and a loopback-only HTTP/WebSocket API.
 ui/         React + TypeScript. The map is drawn on a canvas; layout is a tiered force
             simulation so the picture reads left-to-right: this network, routers, internet.
-fixtures/   Synthetic captures, built byte by byte, with known contents.
+fixtures/   Synthetic captures, built byte by byte, with known contents. Written by
+            `gen-fixtures` and by the tests; no capture file is kept in the repository.
 ```
 
 Two decisions worth knowing about:
