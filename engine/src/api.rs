@@ -270,15 +270,50 @@ mod lockout_tests {
         // A proxy on this machine is the only thing whose word is taken for this, and
         // taking it is what keeps one person's mistake from locking out everybody who
         // shares the proxy.
-        let a = headers(&[("x-forwarded-for", "203.0.113.9, 10.0.0.1")]);
+        let a = headers(&[("x-forwarded-for", "203.0.113.9")]);
         let b = headers(&[("x-forwarded-for", "203.0.113.10")]);
         assert_ne!(client_key(ip("127.0.0.1"), &a), client_key(ip("127.0.0.1"), &b));
-        assert!(client_key(ip("127.0.0.1"), &a).contains("203.0.113.9"));
+        assert_eq!(client_key(ip("127.0.0.1"), &a), "forwarded:203.0.113.9");
 
         // An empty header falls back to the connection rather than becoming one shared
         // bucket that everyone lands in.
         let empty = headers(&[("x-forwarded-for", "")]);
         assert_eq!(client_key(ip("127.0.0.1"), &empty), "127.0.0.1");
+    }
+
+    #[test]
+    fn a_visitor_cannot_hide_behind_their_own_forwarded_header() {
+        // What a proxy hands over is not one address but a trail, and the proxy writes
+        // its own observation at the END of it: nginx's `$proxy_add_x_forwarded_for`
+        // appends to whatever arrived. So a visitor who sends a header of their own is
+        // first in the list and the truth is last. Reading the front of the list means
+        // reading text the guesser chose, and a fresh one each time is unlimited guesses
+        // through a proxy — the exact bypass that trusting the header at all was meant to
+        // close.
+        let forged = headers(&[("x-forwarded-for", "203.0.113.9, 198.51.100.77")]);
+        let forged_again = headers(&[("x-forwarded-for", "203.0.113.10, 198.51.100.77")]);
+        assert_eq!(
+            client_key(ip("127.0.0.1"), &forged),
+            "forwarded:198.51.100.77",
+            "the last entry is the one the proxy wrote"
+        );
+        assert_eq!(
+            client_key(ip("127.0.0.1"), &forged),
+            client_key(ip("127.0.0.1"), &forged_again),
+            "changing the part the visitor controls must not change the count"
+        );
+
+        // HAProxy's `forwardfor` adds a line of its own rather than extending one, so the
+        // trail can arrive as several headers. The last line is the nearest proxy's.
+        let mut two_lines = HeaderMap::new();
+        let name = axum::http::HeaderName::from_static("x-forwarded-for");
+        two_lines.append(&name, "203.0.113.9".parse().unwrap());
+        two_lines.append(&name, "198.51.100.77".parse().unwrap());
+        assert_eq!(
+            client_key(ip("127.0.0.1"), &two_lines),
+            "forwarded:198.51.100.77",
+            "a second header line does not get to replace the proxy's own"
+        );
     }
 }
 
@@ -494,12 +529,22 @@ async fn logout(State(s): State<Shared>, headers: HeaderMap) -> Response {
 ///
 /// Without it, a proxy makes every attempt look like one client and the first person to
 /// mistype their password locks out everybody behind it.
+///
+/// Which entry is taken matters as much as whether the header is trusted at all. A proxy
+/// *appends* what it saw to whatever arrived, so a client that sends its own
+/// `X-Forwarded-For` ends up first in the list and the proxy's honest observation last —
+/// nginx's usual `$proxy_add_x_forwarded_for` joins them with a comma, HAProxy's
+/// `forwardfor` adds a second header line. Reading the first entry would therefore read
+/// the attacker's own text, and varying it would hand out unlimited attempts. The last
+/// entry of the last line is the only one written by the proxy we are trusting.
 fn client_key(peer: std::net::IpAddr, headers: &HeaderMap) -> String {
     if peer.is_loopback() {
         if let Some(forwarded) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .next_back()
+            .and_then(|v| v.rsplit(',').next())
             .map(str::trim)
             .filter(|v| !v.is_empty())
         {

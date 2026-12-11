@@ -14,7 +14,7 @@ as a single binary that serves the same interface to a browser on your own machi
 
 **Status:** everything described below works and is tested; see [Tests](#tests). It is
 built and tested on macOS (Apple Silicon) and on Linux (Debian 12, arm64), with the same
-336 engine tests passing on both. The desktop window is macOS-only so far: on Linux it
+337 engine tests passing on both. The desktop window is macOS-only so far: on Linux it
 runs as a single binary serving the same interface to a browser — see
 [Running it on Linux](#running-it-on-linux).
 
@@ -205,6 +205,52 @@ already behind a reverse proxy that has a real certificate — Caddy, nginx, Tra
 better arrangement is to leave Wiremap on the loopback address and let the proxy terminate
 TLS and do the signing in. Use `--require-login` to ask for a password on the loopback
 address as well, which is worth doing on a machine other people have accounts on.
+
+### Behind a reverse proxy
+
+Wiremap checks that a request which changes something came from its own page, by comparing
+where the page says it came from against the name the request was addressed to. A proxy
+that passes its own address along instead of the one in the browser's address bar breaks
+that comparison, and **every write is then refused with a 403** while reading carries on
+working — a confusing failure to meet, so here is a configuration that does work. This one
+was run against the engine and checked: writes go through, the live-update socket upgrades,
+and a guesser who sends their own `X-Forwarded-For` is still made to wait.
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+
+server {
+  listen 443 ssl;
+  server_name wiremap.example.com;
+  ssl_certificate     /etc/letsencrypt/live/wiremap.example.com/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/wiremap.example.com/privkey.pem;
+
+  location / {
+    proxy_pass http://127.0.0.1:8787;
+
+    proxy_set_header Host $host;                 # without this every write gets a 403
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    proxy_http_version 1.1;                      # the live updates are a websocket
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+
+    proxy_read_timeout 1h;                       # a capture can be quiet for a while
+  }
+}
+```
+
+`proxy_set_header Host $host` is the line to get right: nginx otherwise sends the address
+it is proxying to, which is not the one the browser used. Caddy passes the original host
+through by default and needs none of this. Behind the proxy, run the engine with
+`serve --require-login` and nothing else — no `--bind`, no certificate — so that only the
+proxy can reach it.
+
+`X-Forwarded-For` is read only from a connection that came from the same machine, which is
+where the proxy is, and only the last address in it is believed: a proxy appends what it
+saw to whatever the visitor sent, so the visitor's own text comes first and is ignored.
+Without that, varying one header would buy unlimited password attempts.
 
 The session cookie is marked `Secure` whether or not the engine itself is speaking TLS,
 because narrowing that would be a strange thing to do for safety's sake. Browsers count
@@ -415,7 +461,7 @@ traffic here to leak and the tests need no download.
 ## Tests
 
 ```sh
-cargo test --manifest-path engine/Cargo.toml   # the engine: 336 tests
+cargo test --manifest-path engine/Cargo.toml   # the engine: 337 tests
 cd ui && npm install && npm test               # the interface: 56 tests
 ```
 
