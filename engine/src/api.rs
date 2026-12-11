@@ -38,8 +38,35 @@ pub struct AppState {
 
 /// What a deployment needs that a local run does not.
 pub struct Login {
-    pub credentials: crate::auth::Credentials,
+    /// Re-read from disk on every sign-in attempt, rather than held from start-up.
+    /// `set-password` writes the file while the engine is running, and a password that
+    /// does not take effect until somebody remembers to restart the service is not a
+    /// changed password — the old one still opens the door.
+    pub credentials: std::sync::Mutex<crate::auth::Credentials>,
     pub sessions: crate::auth::Sessions,
+}
+
+impl Login {
+    /// The credentials as they are now, turning everyone out if they have changed.
+    ///
+    /// Changing the password is how you shut out someone who should no longer be in, so
+    /// the sessions opened under the old one cannot be left running.
+    fn current(&self) -> crate::auth::Credentials {
+        let mut held = self.credentials.lock().unwrap();
+        match crate::auth::Credentials::load() {
+            Ok(Some(fresh)) => {
+                if fresh.differs_from(&held) {
+                    self.sessions.close_all();
+                    *held = fresh;
+                }
+            }
+            // Unreadable or deleted: keep what we had rather than letting anyone in, or
+            // locking out the person who is already signed in because of a typo in a
+            // file that can be fixed.
+            Ok(None) | Err(_) => {}
+        }
+        held.clone()
+    }
 }
 
 type Shared = Arc<AppState>;
@@ -196,6 +223,66 @@ fn is_same_origin(
 }
 
 #[cfg(test)]
+mod lockout_tests {
+    use super::*;
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                v.parse().unwrap(),
+            );
+        }
+        h
+    }
+
+    fn ip(s: &str) -> std::net::IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_visitor_cannot_hand_themselves_a_fresh_allowance() {
+        // The header is the one part of a request its sender chooses. Believed from
+        // anyone, a new value on every guess means the wait never arrives at all.
+        let forged = headers(&[("x-forwarded-for", "203.0.113.9")]);
+        let also_forged = headers(&[("x-forwarded-for", "203.0.113.10")]);
+        assert_eq!(
+            client_key(ip("198.51.100.4"), &forged),
+            client_key(ip("198.51.100.4"), &also_forged),
+            "the same connection is the same client whatever it claims"
+        );
+        assert_eq!(client_key(ip("198.51.100.4"), &forged), "198.51.100.4");
+    }
+
+    #[test]
+    fn two_visitors_are_counted_apart() {
+        let none = HeaderMap::new();
+        assert_ne!(
+            client_key(ip("198.51.100.4"), &none),
+            client_key(ip("198.51.100.5"), &none),
+            "one person mistyping their password must not lock out anyone else"
+        );
+    }
+
+    #[test]
+    fn behind_a_proxy_the_forwarded_address_is_the_one_counted() {
+        // A proxy on this machine is the only thing whose word is taken for this, and
+        // taking it is what keeps one person's mistake from locking out everybody who
+        // shares the proxy.
+        let a = headers(&[("x-forwarded-for", "203.0.113.9, 10.0.0.1")]);
+        let b = headers(&[("x-forwarded-for", "203.0.113.10")]);
+        assert_ne!(client_key(ip("127.0.0.1"), &a), client_key(ip("127.0.0.1"), &b));
+        assert!(client_key(ip("127.0.0.1"), &a).contains("203.0.113.9"));
+
+        // An empty header falls back to the connection rather than becoming one shared
+        // bucket that everyone lands in.
+        let empty = headers(&[("x-forwarded-for", "")]);
+        assert_eq!(client_key(ip("127.0.0.1"), &empty), "127.0.0.1");
+    }
+}
+
+#[cfg(test)]
 mod origin_tests {
     use super::*;
     use axum::http::Method;
@@ -318,6 +405,7 @@ async fn auth_state(State(s): State<Shared>, headers: HeaderMap) -> Json<serde_j
 
 async fn login(
     State(s): State<Shared>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(body): Json<LoginBody>,
 ) -> Response {
@@ -328,7 +416,7 @@ async fn login(
         }))).into_response();
     };
 
-    let who = client_key(&headers);
+    let who = client_key(peer.ip(), &headers);
     if let Some(wait) = login.sessions.must_wait(&who) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -342,7 +430,9 @@ async fn login(
             .into_response();
     }
 
-    if !login.credentials.verify(&body.username, &body.password) {
+    // Read afresh, so a password changed since start-up is the one that is checked.
+    let credentials = login.current();
+    if !credentials.verify(&body.username, &body.password) {
         login.sessions.note_failure(&who);
         // Which of the two was wrong is not said, because saying it tells someone
         // guessing that a name exists.
@@ -355,8 +445,10 @@ async fn login(
 
     login.sessions.note_success(&who);
     let id = login.sessions.open();
-    // Secure, because this only ever runs over TLS. HttpOnly, so a script cannot read
-    // it. SameSite=Strict, so another site cannot cause a request that carries it.
+    // Secure always, never conditionally on how this request arrived: off the loopback
+    // address the engine refuses to start without TLS, and on it browsers count 127.0.0.1
+    // as trustworthy and keep the cookie anyway (checked in Chromium). HttpOnly, so a
+    // script cannot read it. SameSite=Strict, so another site cannot send it for you.
     let cookie = format!(
         "{}={id}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}",
         crate::auth::COOKIE,
@@ -394,16 +486,27 @@ async fn logout(State(s): State<Shared>, headers: HeaderMap) -> Response {
 
 /// Which client an attempt came from, for counting failures.
 ///
-/// `X-Forwarded-For` is read because a deployment is normally behind a reverse proxy, in
-/// which case every attempt would otherwise look like it came from the proxy and one
-/// person getting it wrong would lock out everybody.
-fn client_key(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|v| v.trim().to_string())
-        .unwrap_or_else(|| "direct".into())
+/// The address the connection actually came from is the only part a visitor cannot
+/// choose, so it is what the count is kept against. `X-Forwarded-For` is read only when
+/// the connection came from this machine, which is what a reverse proxy in front of
+/// Wiremap looks like; taken from anyone, it is a header an attacker can change on every
+/// attempt, and the wait never arrives.
+///
+/// Without it, a proxy makes every attempt look like one client and the first person to
+/// mistype their password locks out everybody behind it.
+fn client_key(peer: std::net::IpAddr, headers: &HeaderMap) -> String {
+    if peer.is_loopback() {
+        if let Some(forwarded) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            return format!("forwarded:{forwarded}");
+        }
+    }
+    peer.to_string()
 }
 
 async fn login_page() -> Response {
@@ -1424,7 +1527,7 @@ pub async fn serve_with(cfg: ServeConfig) -> Result<(Running, tokio::task::JoinH
     let login = wants_login
         .then(|| {
             credentials.map(|credentials| Login {
-                credentials,
+                credentials: std::sync::Mutex::new(credentials),
                 sessions: crate::auth::Sessions::default(),
             })
         })
@@ -1450,6 +1553,7 @@ pub async fn serve_with(cfg: ServeConfig) -> Result<(Running, tokio::task::JoinH
             let listener = tokio::net::TcpListener::bind(bind).await?;
             let addr = listener.local_addr()?;
             let handle = tokio::spawn(async move {
+                let app = app.into_make_service_with_connect_info::<SocketAddr>();
                 if let Err(e) = axum::serve(listener, app).await {
                     tracing::error!("the server stopped: {e}");
                 }
@@ -1474,7 +1578,8 @@ pub async fn serve_with(cfg: ServeConfig) -> Result<(Running, tokio::task::JoinH
             let handle = tokio::spawn(async move {
                 match axum_server::from_tcp_rustls(listener, tls) {
                     Ok(server) => {
-                        if let Err(e) = server.serve(app.into_make_service()).await {
+                        let app = app.into_make_service_with_connect_info::<SocketAddr>();
+                        if let Err(e) = server.serve(app).await {
                             tracing::error!("the server stopped: {e}");
                         }
                     }

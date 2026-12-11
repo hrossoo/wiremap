@@ -33,7 +33,7 @@ const FREE_ATTEMPTS: u32 = 5;
 const MAX_LOCKOUT: Duration = Duration::from_secs(15 * 60);
 
 /// What is kept on disk: a name, and a hash that a password can be checked against.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Credentials {
     pub username: String,
     /// An Argon2id PHC string. The password itself is not recoverable from it.
@@ -83,6 +83,12 @@ impl Credentials {
         let me: Credentials = serde_json::from_str(&text)
             .with_context(|| format!("{} is not a credentials file Wiremap wrote", path.display()))?;
         Ok(Some(me))
+    }
+
+    /// Whether these are different credentials from those, without putting either hash
+    /// where it can be compared by anything but this.
+    pub fn differs_from(&self, other: &Credentials) -> bool {
+        self.username != other.username || self.hash != other.hash
     }
 
     /// Whether this name and password are the ones stored.

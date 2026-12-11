@@ -33,9 +33,40 @@ function readToken(): string {
 
 let token = readToken()
 
-export function hasToken() {
-  return token.length > 0
+/// Whether this engine signs people in instead of using a start-up token. Settled once,
+/// before anything is rendered, because the answer decides what the first screen is.
+let loginMode = false
+
+/// Ask the engine which kind it is. The engine only serves this page to a signed-in
+/// browser when it wants a password, so arriving here at all in that mode means we are
+/// in; what this settles is that the missing token is expected rather than a mistake.
+export async function initAuth(): Promise<void> {
+  try {
+    const res = await fetch('/api/auth/state', { credentials: 'same-origin' })
+    if (!res.ok) return
+    const body = await res.json()
+    loginMode = Boolean(body?.login_required)
+  } catch {
+    // Unreachable engine is handled by the first real request, which says so properly.
+  }
 }
+
+/// Whether this page is allowed to talk to the engine at all: it has the start-up token,
+/// or it is signed in. Without this a signed-in browser was shown the screen telling it
+/// to go and find a token, which in that mode does not exist and would not work.
+export function hasToken() {
+  return token.length > 0 || loginMode
+}
+
+export function isLoginMode() {
+  return loginMode
+}
+
+/// Leaving the page, behind a name that can be replaced. A browser's `location` cannot be
+/// stood in for — the standard forbids it — so without this seam the one thing worth
+/// checking here, that losing a session takes you to the sign-in page and that a bad token
+/// does not, could not be tested at all.
+export const leaveFor = { page: (to: string) => window.location.assign(to) }
 
 /// The session token, for the few requests that do not go through `request`.
 export function getToken() {
@@ -74,7 +105,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // does. Only on a deployment that asks for a password: locally there is nowhere to
     // send anyone, and the token being wrong is a real error worth reading.
     if (res.status === 401 && body?.login_required) {
-      window.location.assign('/login')
+      leaveFor.page('/login')
     }
     throw new ApiError(message, res.status)
   }

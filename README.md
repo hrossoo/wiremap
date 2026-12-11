@@ -14,7 +14,7 @@ as a single binary that serves the same interface to a browser on your own machi
 
 **Status:** everything described below works and is tested; see [Tests](#tests). It is
 built and tested on macOS (Apple Silicon) and on Linux (Debian 12, arm64), with the same
-331 engine tests passing on both. The desktop window is macOS-only so far: on Linux it
+336 engine tests passing on both. The desktop window is macOS-only so far: on Linux it
 runs as a single binary serving the same interface to a browser — see
 [Running it on Linux](#running-it-on-linux).
 
@@ -205,6 +205,13 @@ already behind a reverse proxy that has a real certificate — Caddy, nginx, Tra
 better arrangement is to leave Wiremap on the loopback address and let the proxy terminate
 TLS and do the signing in. Use `--require-login` to ask for a password on the loopback
 address as well, which is worth doing on a machine other people have accounts on.
+
+The session cookie is marked `Secure` whether or not the engine itself is speaking TLS,
+because narrowing that would be a strange thing to do for safety's sake. Browsers count
+`127.0.0.1` as a trustworthy address and keep such a cookie from it regardless, so
+`--require-login` works on plain loopback — checked in Chromium; if your browser drops the
+cookie and signing in loops back to the form, put the engine behind TLS, with `gen-cert`
+or a proxy.
 
 A deployment usually has no terminal to type a password into. `set-password` reads it from
 standard input when there is none, so it can be set from a script without ever appearing in
@@ -408,8 +415,8 @@ traffic here to leak and the tests need no download.
 ## Tests
 
 ```sh
-cargo test --manifest-path engine/Cargo.toml   # the engine: 331 tests
-cd ui && npm install && npm test               # the interface: 50 tests
+cargo test --manifest-path engine/Cargo.toml   # the engine: 336 tests
+cd ui && npm install && npm test               # the interface: 56 tests
 ```
 
 Neither needs the interface to have been built: `ui/dist` is only read by a build that

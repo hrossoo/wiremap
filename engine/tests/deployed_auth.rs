@@ -212,6 +212,95 @@ async fn signing_in_is_the_only_way_through_and_it_can_be_undone() {
     handle.abort();
 }
 
+/// Changing the password is how somebody is shut out. If it only takes effect at the
+/// next restart, the old password still opens the door and the sessions opened with it
+/// are still running, which is the opposite of what was asked for.
+#[tokio::test]
+async fn changing_the_password_takes_effect_without_a_restart() {
+    let _dir = isolated("change-live");
+    Credentials::save("ada", PASSWORD).unwrap();
+
+    let (running, handle) =
+        api::serve_with(ServeConfig { require_login: true, ..Default::default() })
+            .await
+            .unwrap();
+    let base = format!("http://{}", running.addr);
+
+    let (code, _, cookie) = post(
+        &base,
+        "/api/auth/login",
+        &format!(r#"{{"username":"ada","password":"{PASSWORD}"}}"#),
+        None,
+    )
+    .await;
+    assert_eq!(code, 200);
+    let jar = cookie.unwrap().split(';').next().unwrap().to_string();
+    assert_eq!(get(&base, "/api/sessions", Some(&jar)).await.0, 200);
+
+    // The engine is still running; only the file on disk changes.
+    Credentials::save("ada", "an entirely different password").unwrap();
+
+    let (code, _, _) = post(
+        &base,
+        "/api/auth/login",
+        &format!(r#"{{"username":"ada","password":"{PASSWORD}"}}"#),
+        None,
+    )
+    .await;
+    assert_eq!(code, 401, "the old password must stop working at once");
+
+    let (code, _, _) = post(
+        &base,
+        "/api/auth/login",
+        r#"{"username":"ada","password":"an entirely different password"}"#,
+        None,
+    )
+    .await;
+    assert_eq!(code, 200, "and the new one must work at once");
+
+    assert_eq!(
+        get(&base, "/api/sessions", Some(&jar)).await.0,
+        401,
+        "whoever was signed in under the old password is turned out"
+    );
+    handle.abort();
+}
+
+/// Enough wrong answers and the address is made to wait. Which address that is, and
+/// whether a header can change it, is decided by `client_key` and tested where that
+/// lives: every connection here comes from the loopback address, so this file cannot
+/// tell the two apart.
+#[tokio::test]
+async fn enough_wrong_answers_and_you_are_made_to_wait() {
+    let _dir = isolated("lockout");
+    Credentials::save("ada", PASSWORD).unwrap();
+    let (running, handle) =
+        api::serve_with(ServeConfig { require_login: true, ..Default::default() })
+            .await
+            .unwrap();
+    let base = format!("http://{}", running.addr);
+    let wrong = r#"{"username":"ada","password":"wrong"}"#;
+
+    for _ in 0..8 {
+        post(&base, "/api/auth/login", wrong, None).await;
+    }
+    let (code, body, _) = post(&base, "/api/auth/login", wrong, None).await;
+    assert_eq!(code, 429, "it stops answering guesses");
+    assert!(body.contains("seconds"), "and says how long: {body}");
+
+    // The right password is refused too while the wait is on, or the wait would only
+    // slow down someone who never gets it right.
+    let (code, _, _) = post(
+        &base,
+        "/api/auth/login",
+        &format!(r#"{{"username":"ada","password":"{PASSWORD}"}}"#),
+        None,
+    )
+    .await;
+    assert_eq!(code, 429, "the wait applies to the attempt, not to the answer");
+    handle.abort();
+}
+
 #[tokio::test]
 async fn a_changed_password_is_the_one_that_is_checked() {
     let _dir = isolated("changed");
