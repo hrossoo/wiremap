@@ -6,7 +6,7 @@ every device found, what each one is, who it talked to, and the path its traffic
 Everything runs and stays on your own machine. No capture, address or name is sent
 anywhere — there is no account, no server and no telemetry.
 
-![The map, built from the synthetic captures in this repository](docs/screenshot-map.png)
+![The map, built from the synthetic test captures](docs/screenshot-map.png)
 
 A desktop app for macOS, built on [Wireshark](https://www.wireshark.org/)'s `tshark` for
 dissection, a Rust engine for the model, and a canvas interface for the map. It also runs
@@ -97,6 +97,9 @@ The interface is compiled into the binary, so build it once first — see
 cargo run -p wiremap-app          # run it
 cargo tauri build                 # build Wiremap.app and a .dmg
 ```
+
+`cargo tauri` is a separate command: `cargo install tauri-cli --version '^2' --locked`.
+Running it is not.
 
 The bundled app is at `target/release/bundle/macos/Wiremap.app`. It opens `.pcap` and
 `.pcapng` files from Finder, and a capture dropped on its window is read from where it
@@ -304,8 +307,11 @@ traffic here to leak and the tests need no download.
 
 ```sh
 cargo test --manifest-path engine/Cargo.toml   # the engine: 314 tests
-cd ui && npm test                              # the interface: 50 tests
+cd ui && npm install && npm test               # the interface: 50 tests
 ```
+
+Neither needs the interface to have been built: `ui/dist` is only read by a build that
+carries the interface inside the binary.
 
 The fixtures are synthesised rather than captured, so tests assert exact host, flow and flag
 counts, and no real address or credential is in the repository. Flow byte totals are also
