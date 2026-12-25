@@ -14,3 +14,8 @@ app/gen
 
 # TypeScript's incremental-build cache
 ui/tsconfig.tsbuildinfo
+
+# Playwright's own output: the report it writes and the traces and screenshots it keeps
+# from a failed run. Both are products of running the tests, not part of the project.
+ui/test-results
+ui/playwright-report

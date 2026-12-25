@@ -1,0 +1,20 @@
+{
+  "comment": [
+    "The browser tests run in Node, drive a child process and read files, none of which",
+    "the application's own settings allow for — that one is deliberately DOM-only. They",
+    "are kept out of `tsconfig.json` so `npm run build` stays a build of the application,",
+    "and checked separately with `npm run e2e:check`."
+  ],
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "types": ["node"]
+  },
+  "include": [".", "../playwright.config.ts"]
+}

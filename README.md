@@ -289,9 +289,9 @@ Without that, varying one header would buy unlimited password attempts.
 The session cookie is marked `Secure` whether or not the engine itself is speaking TLS,
 because narrowing that would be a strange thing to do for safety's sake. Browsers count
 `127.0.0.1` as a trustworthy address and keep such a cookie from it regardless, so
-`--require-login` works on plain loopback — checked in Chromium; if your browser drops the
-cookie and signing in loops back to the form, put the engine behind TLS, with `gen-cert`
-or a proxy.
+`--require-login` works on plain loopback — signing in is checked on every change in both
+Chromium and WebKit, which keep the cookie; if your browser drops it and signing in loops
+back to the form, put the engine behind TLS, with `gen-cert` or a proxy.
 
 A deployment usually has no terminal to type a password into. `set-password` reads it from
 standard input when there is none, so it can be set from a script without ever appearing in
@@ -497,10 +497,23 @@ traffic here to leak and the tests need no download.
 ```sh
 cargo test --manifest-path engine/Cargo.toml   # the engine: 341 tests
 cd ui && npm install && npm test               # the interface: 65 tests
+cd ui && npm run e2e                           # in a browser: 7 tests, Chromium and WebKit
 ```
 
-Neither needs the interface to have been built: `ui/dist` is only read by a build that
-carries the interface inside the binary.
+Neither of the first two needs the interface to have been built: `ui/dist` is only read by a
+build that carries the interface inside the binary. The browser tests do need it, because
+what they drive is the finished binary serving a real browser:
+
+```sh
+cd ui && npm run build
+cargo build -p wiremap-engine --features embed-ui
+cd ui && npx playwright install chromium webkit && npm run e2e
+```
+
+All three suites run on every push and pull request; see `.github/workflows/ci.yml`. The
+engine is tested against two versions of Wireshark, because tshark renamed fields at 4.2 and
+a capture that cannot be dissected reads as a capture with nothing in it — a failure that is
+silent by nature and that once reached Linux unnoticed.
 
 The fixtures are synthesised rather than captured, so tests assert exact host, flow and flag
 counts, and no real address or credential is in the repository. Flow byte totals are also
@@ -537,6 +550,37 @@ been run on, or by looking at the running app. Each was checked by putting the d
 and watching the test fail: a test that has only ever seen working code has not been tested
 either.
 
+The browser tests exist because the black screen above, and several faults like it, were
+invisible to everything else in this section. A policy that forbade the sign-in page its own request, a map framed for an area it
+was not in, pane sizes that squeezed the map until it stopped drawing, a drag that
+rearranged the list on screen and told the engine nothing — each of those passed every unit
+test there was, and each one a person would have noticed in seconds. So these drive the real
+binary in a real browser and judge the map by its pixels: not how much of the canvas is
+painted, which is always all of it, but *where* the drawing is. A check that reads the page's
+text instead will happily report six devices found while the map is an empty rectangle,
+which is exactly what it did before it was rewritten to look at the canvas.
+
+Every one of them was checked the way this project asks for: the defect was put back and the
+test watched to fail. The black screen leaves the canvas at its unmeasured 300×150. The
+framing one needs a session whose panel sizes differ from the built-in ones, because
+otherwise there is nothing for the map to be framed wrongly against; with the sizes fetched
+after the map is shown rather than before it, the map ends up framed for the window as it
+was and the drawing sits in the right-hand third. Removing the floor under the map leaves it
+one pixel wide. Dropping `connect-src` from the sign-in page's policy stops anyone signing
+in, and the test says so rather than waiting out the clock on an application that was never
+asked for.
+
+The drag is the one worth describing, because the first attempt at it could not fail. It let
+go of the card with the pointer still over the grip, and a grip under the pointer is told
+about the release by ordinary hit-testing whether or not it still holds the pointer — so a
+drag that had quietly lost its grip looked perfectly well. The test now lets go over the
+body of the card instead, which is what a person drifting off a 44-pixel grip does anyway,
+and with the fault put back it fails in both browsers.
+
+They run in WebKit as well as Chromium, because the packaged macOS application is a WebKit
+window and nothing had ever tested it. Playwright's WebKit is not the same thing as the
+system webview that application embeds, so this narrows the gap rather than closing it.
+
 ## Contributing
 
 Issues and pull requests are welcome. Two things make a change easy to accept:
@@ -545,6 +589,9 @@ Issues and pull requests are welcome. Two things make a change easy to accept:
   fails; a test that has only ever seen working code proves nothing.
 - **No new capture files.** Fixtures are generated in `engine/src/fixtures.rs` so that no
   real traffic ever enters the repository. Add to that rather than attaching a pcap.
+
+All three suites run automatically on a pull request, on two versions of Wireshark and in
+two browsers, so you do not need every one of them working locally to open one.
 
 If you are reporting a wrong map or a wrong finding, the most useful thing is what Wiremap
 said and what the capture actually contains — `wiremap-engine ingest <file>` prints the

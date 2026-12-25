@@ -1,0 +1,147 @@
+name: CI
+
+# Only the two events that mean "someone is proposing a change". Deliberately *not*
+# `pull_request_target`: that runs with the repository's own permissions against a branch
+# anybody can write, which is how public projects get their secrets taken.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only, and no secrets are used anywhere in this file.
+permissions:
+  contents: read
+
+# A second push to the same branch makes the first run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  engine:
+    name: engine (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    # Two versions of Wireshark on purpose. tshark renamed fields at 4.2 and the engine
+    # asks for both spellings; when that broke, it broke only on Linux and only quietly,
+    # because a capture that cannot be dissected reads as a capture with nothing in it.
+    # Debian 12 carries 4.0, and whatever ubuntu-latest ships is the newer one.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: tshark 4.2+
+            container: ''
+          - name: tshark 4.0 (debian 12)
+            container: 'rust:1-bookworm'
+    container: ${{ matrix.container }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tshark
+        # The Wireshark package asks, in a dialogue, whether non-root users may capture.
+        # Unanswered it hangs the job, so it is answered before the install begins. These
+        # tests read capture files and never open an interface, so the answer is no.
+        #
+        # The container runs as root and has no sudo; the plain runner is the other way
+        # about, hence looking for it rather than assuming either.
+        run: |
+          set -eux
+          # `-E` is sudo's own flag for keeping the environment, so it belongs with sudo
+          # and nowhere else: left on its own as root it is read as the command to run.
+          SUDO=""
+          command -v sudo >/dev/null && SUDO="sudo -E"
+          export DEBIAN_FRONTEND=noninteractive
+          echo 'wireshark-common wireshark-common/install-setuid boolean false' | $SUDO debconf-set-selections
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends tshark
+          tshark --version | head -1
+
+      - name: Install Rust
+        if: matrix.container == ''
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Only the engine, and without `--all-features`: the feature that compiles the
+      # interface into the binary needs the interface built first, which is the browser
+      # job's business, not this one's. The desktop shell is the workspace's other member
+      # and needs a system webview to build at all.
+      - run: cargo test -p wiremap-engine
+
+  interface:
+    name: interface
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run e2e:check
+      - run: npm run build
+
+  browser:
+    name: browser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install tshark
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          echo 'wireshark-common wireshark-common/install-setuid boolean false' | sudo debconf-set-selections
+          sudo -E apt-get update
+          sudo -E apt-get install -y --no-install-recommends tshark
+
+      - run: npm ci
+        working-directory: ui
+
+      # The interface is compiled into the engine, so it has to be built first.
+      - run: npm run build
+        working-directory: ui
+      - run: cargo build -p wiremap-engine --features embed-ui --release
+
+      - run: npx playwright install --with-deps chromium webkit
+        working-directory: ui
+
+      - name: Browser tests
+        working-directory: ui
+        env:
+          WIREMAP_BIN: ${{ github.workspace }}/target/release/wiremap-engine
+        run: npm run e2e
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: ui/playwright-report
+          retention-days: 7
+
+  audit:
+    name: dependency advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # A prebuilt binary, because building cargo-audit from source costs more than the
+      # check it performs. This wants no token and no write permission: it reads the
+      # advisory database and fails the job if a dependency appears in it.
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit
