@@ -27,6 +27,10 @@ export default defineConfig({
     // Without this the traffic dots never stop moving and the canvas cannot be measured
     // twice and compared. The application reads the same setting to hold them still.
     reducedMotion: 'reduce',
+    // The sign-in tests serve TLS with a certificate the engine signs itself, because
+    // that is the arrangement every browser supports. Nothing vouches for it and nothing
+    // is meant to: what is under test is signing in.
+    ignoreHTTPSErrors: true,
     viewport: { width: 1400, height: 900 },
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',

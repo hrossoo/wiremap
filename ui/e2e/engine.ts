@@ -66,14 +66,16 @@ export interface Running extends Engine {
 /// Launches `wiremap-engine serve --json` and waits for it to say where it is listening.
 ///
 /// `prepare` runs against the fresh storage before the engine starts, which is how the
-/// sign-in test puts a password there.
+/// sign-in test puts a password there. It may return further arguments, for the ones that
+/// name a file inside that storage — a certificate, say, whose path is not known until
+/// the directory exists.
 export async function startEngine(
   args: string[] = [],
-  prepare?: (dataDir: string) => void,
+  prepare?: (dataDir: string) => string[] | void,
 ): Promise<Running> {
   const dataDir = mkdtempSync(join(tmpdir(), 'wiremap-e2e-'))
-  prepare?.(dataDir)
-  const proc: ChildProcess = spawn(binary(), ['serve', '--json', ...args], {
+  const extra = prepare?.(dataDir) ?? []
+  const proc: ChildProcess = spawn(binary(), ['serve', '--json', ...args, ...extra], {
     env: {
       ...process.env,
       // No port is asked for, so the engine takes one the operating system hands out and

@@ -289,9 +289,12 @@ Without that, varying one header would buy unlimited password attempts.
 The session cookie is marked `Secure` whether or not the engine itself is speaking TLS,
 because narrowing that would be a strange thing to do for safety's sake. Browsers count
 `127.0.0.1` as a trustworthy address and keep such a cookie from it regardless, so
-`--require-login` works on plain loopback — signing in is checked on every change in both
-Chromium and WebKit, which keep the cookie; if your browser drops it and signing in loops
-back to the form, put the engine behind TLS, with `gen-cert` or a proxy.
+`--require-login` works on plain loopback in the browsers that do keep such a cookie from
+it, which is checked on every change: Chromium does, and so does WebKit on macOS. **WebKit
+on Linux does not** — it drops the cookie, and signing in simply returns you to the form.
+That is a browser's choice to make and not something the engine can talk it out of, so if
+you are signing in from one of those, put the engine behind TLS, with `gen-cert` or a
+proxy. Signing in over TLS is checked in every browser.
 
 A deployment usually has no terminal to type a password into. `set-password` reads it from
 standard input when there is none, so it can be set from a script without ever appearing in
@@ -580,6 +583,13 @@ and with the fault put back it fails in both browsers.
 They run in WebKit as well as Chromium, because the packaged macOS application is a WebKit
 window and nothing had ever tested it. Playwright's WebKit is not the same thing as the
 system webview that application embeds, so this narrows the gap rather than closing it.
+
+The first run of the workflow earned its keep by failing: WebKit on Linux would not keep
+the session cookie from a plain-HTTP loopback address, something no amount of testing on
+this machine could have shown, because WebKit on macOS keeps it. The sign-in tests now
+cover TLS — the arrangement every browser supports — in every browser, and the plain
+loopback one establishes which of the two reasons it is before deciding whether that is a
+failure or a browser being within its rights.
 
 ## Contributing
 
